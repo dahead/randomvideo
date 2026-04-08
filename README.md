@@ -1,49 +1,66 @@
 # Random Video
 
-A terminal-based media browser with thumbnail previews for browsing and opening videos and images.
+A terminal‑based media browser that lets you search for, preview, and open image and video files.
+
+## Installation
+
+```bash
+# Build the binary
+go build -o randomvideo main.go
+```
+
+The binary can also be run directly with `go run`.
 
 ## Usage
 
 ```bash
-randomvideo /path/to/your/media/folder
+# Browse a directory
+randomvideo /path/to/media
+
+# Disable thumbnails (speeds up initial load)
+randomvideo --no-thumbs /path/to/media
 ```
+
+The first argument is the directory to search. If no directory is supplied the program exits with a usage message.
 
 ## Features
 
-- **Search**: Enter a search term to filter files by name
-- **Thumbnail previews**: Visual previews of videos and images in the terminal
-- **Two view modes**:
-  - List view (default): Detailed view with paths
-  - Grid view: Compact thumbnail grid
-- **Quick random access**: Jump to a random file instantly
+* **Search** – Enter a term and press **Enter** to filter files by name.
+* **Thumbnail previews** – Videos and images are rendered as ASCII art thumbnails (requires `ffmpeg`/`ffprobe`).
+* **Two view modes** – List view (default) shows file name and full path; grid view shows compact thumbnails.
+* **Random access** – Shuffle results with **r** or open a random file with **R**.
+* **Open file manager** – Press **O** or **Ctrl‑R** to open the current file in the OS file manager.
+* **Keyboard navigation** – Arrow keys or `j/k` and `h/l` (grid view).
+* **Adjust grid columns** – `-` decreases, `=` increases the number of thumbnails per row.
+* **Return to search** – Press **Esc** while in list/grid view.
 
-## Controls
+## Key Bindings
 
-### General
-- `Enter` - Search or open selected file
-- `Esc` - Return to search
-- `q` or `Ctrl+C` - Quit
+| Key | Action |
+|-----|--------|
+| **Enter** | In search mode: start search. In list/grid mode: open selected file. |
+| **Esc** | Return to search mode. |
+| **q** / **Ctrl‑C** | Quit. |
+| **Tab** | Toggle between list and grid view. |
+| **-** | Decrease grid columns (min 1). |
+| **=** | Increase grid columns (max 12). |
+| **r** | Shuffle the current results. |
+| **R** | Open a random file from the current results. |
+| **O** / **Ctrl‑R** | Open the selected file in the system file manager. |
+| Arrow keys / **h/j/k/l** | Navigate items (grid view uses `h/l` for left/right). |
 
-### Navigation
-- `↑/↓` or `j/k` - Navigate up/down
-- `←/→` or `h/l` - Navigate left/right (grid view)
-- `PgUp/PgDown` - Jump one screen
-- `Home/End` - Jump to first/last item
+## Supported File Types
 
-### View Options
-- `Tab` - Toggle between list and grid view
-- `F3` - Show fewer items per row (grid view)
-- `F4` - Show more items per row (grid view)
+| Type | Extensions |
+|------|------------|
+| Video | `.mp4`, `.mkv`, `.avi`, `.mov`, `.wmv`, `.flv` |
+| Image | `.jpg`, `.jpeg`, `.png`, `.bmp`, `.webp` |
 
-### Actions
-- `F5` - Shuffle the current results
-- `F6` - Open a random file from results
+## Dependencies
 
-## Supported Formats
+* `ffmpeg` and `ffprobe` for thumbnail generation.
+* `go` for building.
 
-**Videos**: mp4, mkv, avi, mov, wmv, flv
-**Images**: jpg, jpeg, png, bmp, webp
+## License
 
-## Requirements
-
-- `ffmpeg` and `ffprobe` must be installed for thumbnail generation
+MIT
