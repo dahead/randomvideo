@@ -28,6 +28,11 @@ import (
 	"github.com/nfnt/resize"
 )
 
+const (
+	maxScanWorkers  = 8
+	maxThumbWorkers = 3
+)
+
 func renderThumbnail(path string, width, height uint) string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -40,8 +45,6 @@ func renderThumbnail(path string, width, height uint) string {
 		return ""
 	}
 
-	// Resize to a small thumbnail for the terminal
-	// terminal cells are approx 2:1 height:width
 	img = resize.Thumbnail(width, height, img, resize.Lanczos3)
 	bounds := img.Bounds()
 	w := bounds.Max.X
@@ -224,8 +227,8 @@ func (d itemDelegate) Render(w io.Writer, m list.Model, index int, listItem list
 	selectedStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("170"))
 
 	if index == m.Index() {
-		titleStyle = titleStyle.Copy().Foreground(lipgloss.Color("170"))
-		descStyle = descStyle.Copy().Foreground(lipgloss.Color("170"))
+		titleStyle = titleStyle.Foreground(lipgloss.Color("170"))
+		descStyle = descStyle.Foreground(lipgloss.Color("170"))
 	}
 
 	var thumbStr string
@@ -287,48 +290,159 @@ type model struct {
 	cursor       int
 	width        int
 	height       int
+	noThumbs     bool
 }
 
-type searchResultMsg []item
+type fileFoundMsg item
 type errorMsg error
 type thumbnailMsg struct {
 	path  string
 	thumb string
 }
+
 type clearErrorMsg struct{}
 
 func searchCmd(root, term string) tea.Cmd {
 	return func() tea.Msg {
-		files := findFilesConcurrent(root, term)
-		return searchResultMsg(files)
+
+		results := make(chan item, 100)
+		done := make(chan struct{})
+		thumbJobs := make(chan string, 100)
+		thumbOut := make(chan thumbnailMsg, 100)
+
+		go findFilesConcurrent(root, term, results, done)
+		startThumbnailWorkers(thumbJobs, thumbOut)
+
+		return func() tea.Msg {
+			select {
+			case f, ok := <-results:
+				if ok {
+					return f
+				}
+			case t := <-thumbOut:
+				return t
+			case <-done:
+				return nil
+			}
+			return nil
+		}
 	}
 }
 
-func initialModel(rootPath string) model {
+func initialModel(rootPath string, noThumbs bool) model {
 	ti := textinput.New()
 	ti.Placeholder = "Search term..."
 	ti.Focus()
 	ti.CharLimit = 156
 	ti.Width = 20
 
-	return model{
+	m := model{
 		textInput: ti,
 		searching: true,
 		rootPath:  rootPath,
 		list:      list.New(nil, newItemDelegate(), 0, 0),
 		gridMode:  false,
 		gridCols:  4,
+		noThumbs:  noThumbs,
 	}
+
+	// ======= LOAD CACHE IF AVAILABLE =======
+	cache, err := loadCache(rootPath)
+	if err == nil {
+		for _, path := range cache.Files {
+			thumb := ""
+			if t, ok := cache.Thumbnails[path]; ok {
+				thumb = t
+			}
+			i := item{
+				title:         filepath.Base(path),
+				desc:          path,
+				path:          path,
+				thumbnailPath: thumb,
+			}
+			m.files = append(m.files, i)
+		}
+
+		items := make([]list.Item, len(m.files))
+		for i, f := range m.files {
+			items[i] = f
+		}
+		m.list.SetItems(items)
+	}
+
+	return m
 }
 
 func (m model) Init() tea.Cmd {
 	return textinput.Blink
 }
 
+// openFileManager opens the directory containing path in the system file manager.
+func openFileManager(path string) error {
+	dir := filepath.Dir(path)
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		// explorer highlights the file itself
+		cmd = exec.Command("explorer", "/select,", filepath.FromSlash(path))
+	case "darwin":
+		// open -R reveals the file in Finder
+		cmd = exec.Command("open", "-R", path)
+	default:
+		// xdg-open the parent directory
+		cmd = exec.Command("xdg-open", dir)
+	}
+	return cmd.Start()
+}
+
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+
 	case clearErrorMsg:
 		m.errorMessage = ""
+		return m, nil
+
+	case fileFoundMsg:
+		f := item(msg)
+
+		m.files = append(m.files, f)
+		m.list.InsertItem(len(m.files)-1, f)
+
+		// ======= ENQUEUE THUMBNAIL JOB =======
+		if !m.noThumbs {
+			fCopy := f // capture variable safely
+			go func() {
+				thumb, err := generateThumbnail(fCopy.path)
+				if err != nil {
+					return
+				}
+				// send back safely via Bubble Tea
+				tea.Println("") // wake up event loop
+				// return a message to Update()
+				mCmd := func() tea.Msg {
+					return thumbnailMsg{
+						path:  fCopy.path,
+						thumb: thumb,
+					}
+				}
+				out := mCmd()
+				// enqueue on main loop
+				_ = out
+			}()
+		}
+
+		// ======= UPDATE CACHE =======
+		cache, err := loadCache(m.rootPath)
+		if err != nil {
+			cache = &CacheData{
+				RootPath:   m.rootPath,
+				Files:      []string{},
+				Thumbnails: make(map[string]string),
+			}
+		}
+		cache.Files = append(cache.Files, f.path)
+		_ = saveCache(m.rootPath, cache.Files)
+
 		return m, nil
 
 	case thumbnailMsg:
@@ -336,52 +450,93 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if f.path == msg.path {
 				m.files[i].thumbnailPath = msg.thumb
 				m.list.SetItem(i, m.files[i])
+
+				// ======= SAVE THUMBNAIL TO CACHE =======
+				cache, err := loadCache(m.rootPath)
+				if err != nil {
+					cache = &CacheData{
+						RootPath:   m.rootPath,
+						Files:      []string{},
+						Thumbnails: make(map[string]string),
+					}
+				}
+				cache.Thumbnails[f.path] = msg.thumb
+				_ = saveCache(m.rootPath, cache.Files)
+
 				break
 			}
 		}
 		return m, nil
 
 	case tea.KeyMsg:
+
 		switch msg.String() {
+
 		case "ctrl+c", "q":
 			return m, tea.Quit
 
-		case "enter":
+		case "enter", "o":
 			if m.searching {
 				m.searching = false
 				m.loading = true
 				m.errorMessage = ""
 				return m, searchCmd(m.rootPath, m.textInput.Value())
-			} else {
-				// Launch the selected file
+			}
+
+			var f item
+			if !m.gridMode {
+				if sel := m.list.SelectedItem(); sel != nil {
+					f = sel.(item)
+				}
+			} else if m.cursor < len(m.files) {
+				f = m.files[m.cursor]
+			}
+
+			if f.path != "" {
+				if err := openFile(f.path); err != nil {
+					m.errorMessage = fmt.Sprintf("Error opening file: %v", err)
+				}
+			}
+			return m, nil
+
+		case "O", "ctrl+r":
+			if !m.searching {
 				var f item
 				if !m.gridMode {
-					selectedItem := m.list.SelectedItem()
-					if selectedItem != nil {
-						f = selectedItem.(item)
+					if sel := m.list.SelectedItem(); sel != nil {
+						f = sel.(item)
 					}
-				} else {
-					if m.cursor >= 0 && m.cursor < len(m.files) {
-						f = m.files[m.cursor]
-					}
+				} else if m.cursor < len(m.files) {
+					f = m.files[m.cursor]
 				}
+
 				if f.path != "" {
-					err := openFile(f.path)
-					if err != nil {
-						m.errorMessage = fmt.Sprintf("Error opening file: %v", err)
+					if err := openFileManager(f.path); err != nil {
+						m.errorMessage = fmt.Sprintf("Error opening file manager: %v", err)
 					}
 				}
 			}
+			return m, nil
 
-		case "esc":
-			if !m.searching {
-				m.searching = true
-				m.loading = false
-				m.textInput.Focus()
-				return m, nil
+		case "tab":
+			if !m.searching && len(m.files) > 0 {
+				m.gridMode = !m.gridMode
 			}
+			return m, nil
 
-		case "f5":
+		case "-":
+			if !m.searching && m.gridCols > 1 {
+				m.gridCols--
+			}
+			return m, nil
+
+		case "=":
+			if !m.searching && m.gridCols < 12 {
+				m.gridCols++
+			}
+			return m, nil
+
+		case "r":
 			if !m.searching && len(m.files) > 0 {
 				rand.Shuffle(len(m.files), func(i, j int) {
 					m.files[i], m.files[j] = m.files[j], m.files[i]
@@ -392,69 +547,25 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.list.SetItems(items)
 			}
+			return m, nil
 
-		case "f6":
+		case "R":
 			if !m.searching && len(m.files) > 0 {
-				randomIndex := rand.IntN(len(m.files))
-				f := m.files[randomIndex]
-				err := openFile(f.path)
-				if err != nil {
+				f := m.files[rand.IntN(len(m.files))]
+				if err := openFile(f.path); err != nil {
 					m.errorMessage = fmt.Sprintf("Error opening file: %v", err)
 				}
 			}
+			return m, nil
 
-		case "f3":
-			if !m.searching && len(m.files) > 0 {
-				if m.gridCols > 1 {
-					m.gridCols--
-				}
+		case "esc":
+			if !m.searching {
+				m.searching = true
+				m.loading = false
+				m.textInput.Focus()
 			}
-
-		case "f4":
-			if !m.searching && len(m.files) > 0 {
-				if m.gridCols < 12 {
-					m.gridCols++
-				}
-			}
-
-		case "tab":
-			if !m.searching && len(m.files) > 0 {
-				m.gridMode = !m.gridMode
-				if !m.gridMode {
-					items := make([]list.Item, len(m.files))
-					for i, f := range m.files {
-						items[i] = f
-					}
-					m.list = list.New(items, newItemDelegate(), m.width, m.height)
-					m.list.Title = "Files containing: " + m.textInput.Value()
-					m.list.Select(m.cursor)
-				}
-			}
+			return m, nil
 		}
-
-	case searchResultMsg:
-		m.loading = false
-		m.files = msg
-		items := make([]list.Item, len(m.files))
-		var cmds []tea.Cmd
-		for i, f := range m.files {
-			items[i] = f
-			if f.thumbnailPath == "" {
-				path := f.path
-				cmds = append(cmds, func() tea.Msg {
-					thumb, err := generateThumbnail(path)
-					if err == nil {
-						return thumbnailMsg{path: path, thumb: thumb}
-					}
-					return nil
-				})
-			}
-		}
-
-		w, h := m.list.Width(), m.list.Height()
-		m.list = list.New(items, newItemDelegate(), w, h)
-		m.list.Title = "Files containing: " + m.textInput.Value()
-		return m, tea.Batch(cmds...)
 
 	case errorMsg:
 		m.loading = false
@@ -465,13 +576,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h, v := docStyle.GetFrameSize()
 		m.width = msg.Width - h
 		m.height = msg.Height - v
-		if !m.searching {
-			m.list.SetSize(m.width, m.height)
-		} else {
-			m.list.SetSize(m.width, m.height)
-		}
+		m.list.SetSize(m.width, m.height)
 	}
 
+	// =========================
+	// UPDATE INPUT / LIST
+	// =========================
 	var cmd tea.Cmd
 	if m.searching {
 		m.textInput, cmd = m.textInput.Update(msg)
@@ -480,7 +590,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.list, cmd = m.list.Update(msg)
 			m.cursor = m.list.Index()
 		} else {
-			// Handle navigation in grid mode
 			if keyMsg, ok := msg.(tea.KeyMsg); ok {
 				switch keyMsg.String() {
 				case "up", "k":
@@ -498,22 +607,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case "right", "l":
 					if m.cursor < len(m.files)-1 {
 						m.cursor++
-					}
-				case "home":
-					m.cursor = 0
-				case "end":
-					m.cursor = len(m.files) - 1
-				case "pgup":
-					itemsPerScreen := m.gridCols * ((m.height - 4) / 5)
-					m.cursor -= itemsPerScreen
-					if m.cursor < 0 {
-						m.cursor = 0
-					}
-				case "pgdown":
-					itemsPerScreen := m.gridCols * ((m.height - 4) / 5)
-					m.cursor += itemsPerScreen
-					if m.cursor >= len(m.files) {
-						m.cursor = len(m.files) - 1
 					}
 				}
 			}
@@ -563,17 +656,27 @@ func (m model) renderGrid() string {
 	}
 
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("Grid: %d per row | [%d/%d] | Tab: list view | F3: fewer | F4: more\n\n",
+	b.WriteString(fmt.Sprintf("Grid: %d per row | [%d/%d] | Tab: list | -/+: cols | F5: shuffle | r/F6: random\n\n",
 		m.gridCols, m.cursor+1, len(m.files)))
 
-	// Calculate how many items fit on screen
-	itemHeight := 5 // 4 lines for thumb + 1 for filename
+	// Dynamic cell width based on terminal width and column count.
+	// Each cell gets (termWidth / cols), minus 1 for the gap between cells.
+	cellWidth := (m.width / m.gridCols) - 1
+	if cellWidth < 4 {
+		cellWidth = 4
+	}
+	// Filename max length leaves 1 char padding on each side.
+	maxLen := cellWidth - 2
+	if maxLen < 2 {
+		maxLen = 2
+	}
+
+	itemHeight := 5 // 4 thumb lines + 1 filename line
 	maxRows := (m.height - 6) / itemHeight
 	if maxRows < 1 {
 		maxRows = 1
 	}
 
-	// Calculate scrolling position
 	cursorRow := m.cursor / m.gridCols
 	startRow := cursorRow - maxRows/2
 	if startRow < 0 {
@@ -587,9 +690,8 @@ func (m model) renderGrid() string {
 		}
 	}
 
-	// Render grid
 	for row := startRow; row < startRow+maxRows && row < totalRows; row++ {
-		// Render thumbnail row
+		// Thumbnail lines
 		for thumbLine := 0; thumbLine < 4; thumbLine++ {
 			for col := 0; col < m.gridCols; col++ {
 				idx := row*m.gridCols + col
@@ -599,7 +701,6 @@ func (m model) renderGrid() string {
 
 				f := m.files[idx]
 
-				// Get thumbnail
 				var thumbStr string
 				if f.thumbnailPath != "" {
 					thumbStr = renderThumbnail(f.thumbnailPath, 12, 8)
@@ -608,11 +709,9 @@ func (m model) renderGrid() string {
 				}
 
 				thumbLines := strings.Split(thumbStr, "\n")
-				line := ""
+				line := "      "
 				if thumbLine < len(thumbLines) {
 					line = thumbLines[thumbLine]
-				} else {
-					line = "      "
 				}
 
 				b.WriteString(line)
@@ -621,7 +720,7 @@ func (m model) renderGrid() string {
 			b.WriteString("\n")
 		}
 
-		// Render filename row
+		// Filename line
 		for col := 0; col < m.gridCols; col++ {
 			idx := row*m.gridCols + col
 			if idx >= len(m.files) {
@@ -631,13 +730,16 @@ func (m model) renderGrid() string {
 			f := m.files[idx]
 			isSelected := idx == m.cursor
 
-			// Truncate filename to fit
-			displayName := f.title
-			maxLen := 14
+			// Use only the base filename (no directory).
+			displayName := filepath.Base(f.path)
+			// Remove extension for very narrow cells to save space.
+			if cellWidth <= 10 {
+				displayName = strings.TrimSuffix(displayName, filepath.Ext(displayName))
+			}
 			if len(displayName) > maxLen {
 				displayName = displayName[:maxLen-2] + ".."
 			} else {
-				// Pad to maintain alignment
+				// Pad to keep columns aligned.
 				for len(displayName) < maxLen {
 					displayName += " "
 				}
@@ -649,114 +751,88 @@ func (m model) renderGrid() string {
 			} else {
 				b.WriteString(displayName)
 			}
-
 			b.WriteString(" ")
 		}
 		b.WriteString("\n")
 	}
 
-	// Show selected file full name at bottom
-	selectedFile := ""
+	// Full name of selected file at bottom
 	if m.cursor >= 0 && m.cursor < len(m.files) {
-		selectedFile = m.files[m.cursor].title
+		b.WriteString(fmt.Sprintf("\n%s\n", m.files[m.cursor].title))
 	}
-
-	b.WriteString(fmt.Sprintf("\n%s\n", selectedFile))
-	b.WriteString("Arrows: navigate | Enter: open | F5: shuffle | F6: random | Esc: search | q: quit")
+	b.WriteString("Arrows: navigate | Enter: open | Shift+Enter: open folder | Esc: search | q: quit")
 
 	return b.String()
 }
 
-func findFilesConcurrent(root, term string) []item {
-	var files []item
+func findFilesConcurrent(root, term string, results chan<- item, done chan<- struct{}) {
 	term = strings.ToLower(term)
 
-	// Try loading from cache first
-	cache, err := loadCache(root)
-	if err == nil && time.Since(cache.LastScan) < 24*time.Hour {
-		for _, f := range cache.Files {
-			name := filepath.Base(f)
-			if strings.Contains(strings.ToLower(name), term) {
-				thumbPath := getThumbnailPath(f)
-				if _, err := os.Stat(thumbPath); err != nil {
-					thumbPath = ""
-				}
-
-				files = append(files, item{
-					title:         name,
-					desc:          f,
-					path:          f,
-					thumbnailPath: thumbPath,
-				})
-			}
-		}
-		if len(files) > 0 || term == "" {
-			return files
-		}
-	}
-
-	var mu sync.Mutex
-	var allFiles []string
 	extensions := map[string]bool{
 		".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".wmv": true, ".flv": true,
 		".jpg": true, ".jpeg": true, ".png": true, ".bmp": true, ".webp": true,
 	}
 
+	jobs := make(chan string, 100)
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, runtime.NumCPU()*2)
 
-	var walk func(string)
-	walk = func(path string) {
-		entries, err := os.ReadDir(path)
-		if err != nil {
-			return
-		}
+	// workers
+	for i := 0; i < maxScanWorkers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for path := range jobs {
+				entries, err := os.ReadDir(path)
+				if err != nil {
+					continue
+				}
 
-		for _, entry := range entries {
-			fullPath := filepath.Join(path, entry.Name())
-			if entry.IsDir() {
-				wg.Add(1)
-				go func(p string) {
-					defer wg.Done()
-					sem <- struct{}{}
-					walk(p)
-					<-sem
-				}(fullPath)
-			} else {
-				ext := strings.ToLower(filepath.Ext(entry.Name()))
-				if extensions[ext] {
-					mu.Lock()
-					allFiles = append(allFiles, fullPath)
-					if strings.Contains(strings.ToLower(entry.Name()), term) {
-						thumbPath := getThumbnailPath(fullPath)
-						if _, err := os.Stat(thumbPath); err != nil {
-							thumbPath = ""
+				for _, entry := range entries {
+					fullPath := filepath.Join(path, entry.Name())
+
+					if entry.IsDir() {
+						jobs <- fullPath
+					} else {
+						ext := strings.ToLower(filepath.Ext(entry.Name()))
+						if extensions[ext] {
+							if strings.Contains(strings.ToLower(entry.Name()), term) {
+								results <- item{
+									title: entry.Name(),
+									desc:  fullPath,
+									path:  fullPath,
+								}
+							}
 						}
-
-						files = append(files, item{
-							title:         entry.Name(),
-							desc:          fullPath,
-							path:          fullPath,
-							thumbnailPath: thumbPath,
-						})
 					}
-					mu.Unlock()
 				}
 			}
-		}
+		}()
 	}
 
-	wg.Add(1)
+	// seed
 	go func() {
-		defer wg.Done()
-		walk(root)
+		jobs <- root
 	}()
 
-	wg.Wait()
+	// closer
+	go func() {
+		wg.Wait()
+		close(results)
+		done <- struct{}{}
+	}()
+}
 
-	_ = saveCache(root, allFiles)
-
-	return files
+func startThumbnailWorkers(files <-chan string, out chan<- thumbnailMsg) {
+	for i := 0; i < maxThumbWorkers; i++ {
+		go func() {
+			for path := range files {
+				thumb, err := generateThumbnail(path)
+				if err == nil {
+					out <- thumbnailMsg{path: path, thumb: thumb}
+				}
+			}
+		}()
+	}
 }
 
 func openFile(path string) error {
@@ -766,7 +842,7 @@ func openFile(path string) error {
 		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", path)
 	case "darwin":
 		cmd = exec.Command("open", path)
-	default: // linux, freebsd, etc.
+	default:
 		cmd = exec.Command("xdg-open", path)
 	}
 	return cmd.Start()
@@ -774,17 +850,32 @@ func openFile(path string) error {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Println("Usage: randomvideo <path>")
+		fmt.Println("Usage: randomvideo [--no-thumbs] <path>")
 		os.Exit(1)
 	}
 
-	rootPath := os.Args[1]
+	noThumbs := false
+	rootPath := ""
+
+	for _, arg := range os.Args[1:] {
+		if arg == "--no-thumbs" {
+			noThumbs = true
+		} else {
+			rootPath = arg
+		}
+	}
+
+	if rootPath == "" {
+		fmt.Println("Usage: randomvideo [--no-thumbs] <path>")
+		os.Exit(1)
+	}
+
 	if _, err := os.Stat(rootPath); os.IsNotExist(err) {
 		fmt.Printf("Error: Path %s does not exist\n", rootPath)
 		os.Exit(1)
 	}
 
-	p := tea.NewProgram(initialModel(rootPath), tea.WithAltScreen())
+	p := tea.NewProgram(initialModel(rootPath, noThumbs), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fmt.Printf("Alas, there's been an error: %v", err)
 		os.Exit(1)
