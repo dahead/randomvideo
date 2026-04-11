@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -32,26 +33,138 @@ const (
 	CacheDir              = ".rv_cache"
 	ThumbsDir             = "thumbs"
 	LastDirConfigFilename = "last_dirs.json"
+	ConfigFilename        = "config.json"
+	LogFilename           = "rv.log"
 
-	maxScanWorkers  = 8
-	maxThumbWorkers = 3
-	maxLastDirs     = 10
+	maxScanWorkers = 4
+	maxLastDirs    = 10
 
-	// UI modes
-	modeHistory  = "history"  // showing last-dirs picker
-	modeDirInput = "dirInput" // typing a new directory path
-	modeSearch   = "search"   // typing search term
-	modeList     = "list"     // browsing results in list view
-	modeGrid     = "grid"     // browsing results in grid view
+	modeHistory  = "history"
+	modeDirInput = "dirInput"
+	modeSearch   = "search"
+	modeList     = "list"
+	modeGrid     = "grid"
+	modeHelp     = "help"
 )
 
-// ======= LAST DIRS =======
+var DefaultVideoExtensions = []string{
+	".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm",
+}
 
-func getLastDirsPath() string {
+var DefaultImageExtensions = []string{
+	".jpg", ".jpeg", ".png", ".bmp", ".webp", ".gif", ".tiff",
+}
+
+const DefaultMaxCPUPercent = 50
+
+// ======= LOGGING =======
+
+var logger *log.Logger
+
+func initLogger() {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = os.TempDir()
 	}
+	cacheDir := filepath.Join(home, CacheDir)
+	_ = os.MkdirAll(cacheDir, 0755)
+	logPath := filepath.Join(cacheDir, LogFilename)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		logger = log.New(io.Discard, "", 0)
+		return
+	}
+	logger = log.New(f, "", log.LstdFlags)
+	logger.Printf("=== rv started ===")
+}
+
+func logf(format string, args ...any) {
+	if logger != nil {
+		logger.Printf(format, args...)
+	}
+}
+
+// ======= CONFIG =======
+
+type AppConfig struct {
+	VideoExtensions []string `json:"video_extensions"`
+	ImageExtensions []string `json:"image_extensions"`
+	MaxCPUPercent   int      `json:"max_cpu_percent"`
+}
+
+func (c AppConfig) allExtensions() map[string]bool {
+	m := make(map[string]bool, len(c.VideoExtensions)+len(c.ImageExtensions))
+	for _, e := range c.VideoExtensions {
+		m[strings.ToLower(e)] = true
+	}
+	for _, e := range c.ImageExtensions {
+		m[strings.ToLower(e)] = true
+	}
+	return m
+}
+
+func (c AppConfig) videoExtensionSet() map[string]bool {
+	m := make(map[string]bool, len(c.VideoExtensions))
+	for _, e := range c.VideoExtensions {
+		m[strings.ToLower(e)] = true
+	}
+	return m
+}
+
+func (c AppConfig) imageExtensionSet() map[string]bool {
+	m := make(map[string]bool, len(c.ImageExtensions))
+	for _, e := range c.ImageExtensions {
+		m[strings.ToLower(e)] = true
+	}
+	return m
+}
+
+func getConfigPath() string {
+	home, _ := os.UserHomeDir()
+	cacheDir := filepath.Join(home, CacheDir)
+	_ = os.MkdirAll(cacheDir, 0755)
+	return filepath.Join(cacheDir, ConfigFilename)
+}
+
+func loadConfig() AppConfig {
+	data, err := os.ReadFile(getConfigPath())
+	if err != nil {
+		cfg := AppConfig{
+			VideoExtensions: DefaultVideoExtensions,
+			ImageExtensions: DefaultImageExtensions,
+			MaxCPUPercent:   DefaultMaxCPUPercent,
+		}
+		saveConfig(cfg)
+		logf("config: created defaults at %s", getConfigPath())
+		return cfg
+	}
+	var cfg AppConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		logf("config: parse error: %v — using defaults", err)
+		return AppConfig{VideoExtensions: DefaultVideoExtensions, ImageExtensions: DefaultImageExtensions, MaxCPUPercent: DefaultMaxCPUPercent}
+	}
+	if len(cfg.VideoExtensions) == 0 {
+		cfg.VideoExtensions = DefaultVideoExtensions
+	}
+	if len(cfg.ImageExtensions) == 0 {
+		cfg.ImageExtensions = DefaultImageExtensions
+	}
+	if cfg.MaxCPUPercent <= 0 || cfg.MaxCPUPercent > 100 {
+		cfg.MaxCPUPercent = DefaultMaxCPUPercent
+	}
+	logf("config: loaded, video=%v image=%v cpu=%d%%", cfg.VideoExtensions, cfg.ImageExtensions, cfg.MaxCPUPercent)
+	return cfg
+}
+
+func saveConfig(cfg AppConfig) {
+	data, _ := json.MarshalIndent(cfg, "", "  ")
+	_ = os.WriteFile(getConfigPath(), data, 0644)
+}
+
+// ======= LAST DIRS =======
+
+func getLastDirsPath() string {
+	home, _ := os.UserHomeDir()
 	cacheDir := filepath.Join(home, CacheDir)
 	_ = os.MkdirAll(cacheDir, 0755)
 	return filepath.Join(cacheDir, LastDirConfigFilename)
@@ -123,7 +236,7 @@ func renderThumbnail(path string, width, height uint) string {
 	w := bounds.Max.X
 	h := bounds.Max.Y
 
-	var b strings.Builder
+	var sb strings.Builder
 	for y := 0; y < h; y += 2 {
 		for x := 0; x < w; x++ {
 			c1 := img.At(x, y)
@@ -136,13 +249,13 @@ func renderThumbnail(path string, width, height uint) string {
 			style := lipgloss.NewStyle().
 				Foreground(lipgloss.Color(fmt.Sprintf("#%02x%02x%02x", r1>>8, g1>>8, b1>>8))).
 				Background(lipgloss.Color(fmt.Sprintf("#%02x%02x%02x", r2>>8, g2>>8, b2>>8)))
-			b.WriteString(style.Render("▀"))
+			sb.WriteString(style.Render("▀"))
 		}
 		if y+2 < h {
-			b.WriteString("\n")
+			sb.WriteString("\n")
 		}
 	}
-	return b.String()
+	return sb.String()
 }
 
 var docStyle = lipgloss.NewStyle().Margin(1, 2)
@@ -168,33 +281,48 @@ type CacheData struct {
 	LastScan   time.Time         `json:"last_scan"`
 }
 
+func getCachePath(root string) string {
+	absPath, _ := filepath.Abs(root)
+	hash := sha256.Sum256([]byte(absPath))
+	hashStr := hex.EncodeToString(hash[:8])
+	home, _ := os.UserHomeDir()
+	cacheDir := filepath.Join(home, CacheDir)
+	_ = os.MkdirAll(cacheDir, 0755)
+	return filepath.Join(cacheDir, fmt.Sprintf("cache_%s.json", hashStr))
+}
+
+func loadCache(root string) (*CacheData, error) {
+	data, err := os.ReadFile(getCachePath(root))
+	if err != nil {
+		return nil, err
+	}
+	var cache CacheData
+	if err := json.Unmarshal(data, &cache); err != nil {
+		return nil, err
+	}
+	return &cache, nil
+}
+
 func getThumbnailPath(filePath string) string {
 	hash := sha256.Sum256([]byte(filePath))
 	hashStr := hex.EncodeToString(hash[:16])
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = os.TempDir()
-	}
+	home, _ := os.UserHomeDir()
 	thumbDir := filepath.Join(home, CacheDir, ThumbsDir)
 	_ = os.MkdirAll(thumbDir, 0755)
 	return filepath.Join(thumbDir, fmt.Sprintf("%s.jpg", hashStr))
 }
 
-func generateThumbnail(filePath string) (string, error) {
+func generateThumbnail(filePath string, cfg AppConfig) (string, error) {
 	thumbPath := getThumbnailPath(filePath)
 	if _, err := os.Stat(thumbPath); err == nil {
 		return thumbPath, nil
 	}
 
 	ext := strings.ToLower(filepath.Ext(filePath))
+	videoExts := cfg.videoExtensionSet()
+	imageExts := cfg.imageExtensionSet()
+
 	var cmd *exec.Cmd
-
-	// Todo: put into consts and map here
-	videoExts := map[string]bool{".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".wmv": true, ".flv": true}
-
-	// Todo: put into consts and map here
-	imageExts := map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".bmp": true, ".webp": true}
-
 	if videoExts[ext] {
 		probe := exec.Command("ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", filePath)
 		out, err := probe.Output()
@@ -224,46 +352,8 @@ func generateThumbnail(filePath string) (string, error) {
 	if err := cmd.Run(); err != nil {
 		return "", err
 	}
+	logf("thumbnail: %s", thumbPath)
 	return thumbPath, nil
-}
-
-func getCachePath(root string) string {
-	absPath, _ := filepath.Abs(root)
-	hash := sha256.Sum256([]byte(absPath))
-	hashStr := hex.EncodeToString(hash[:8])
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = os.TempDir()
-	}
-	cacheDir := filepath.Join(home, ".rv_cache")
-	_ = os.MkdirAll(cacheDir, 0755)
-	return filepath.Join(cacheDir, fmt.Sprintf("cache_%s.json", hashStr))
-}
-
-func loadCache(root string) (*CacheData, error) {
-	data, err := os.ReadFile(getCachePath(root))
-	if err != nil {
-		return nil, err
-	}
-	var cache CacheData
-	if err := json.Unmarshal(data, &cache); err != nil {
-		return nil, err
-	}
-	return &cache, nil
-}
-
-func saveCache(root string, files []string) error {
-	cache := CacheData{
-		RootPath:   root,
-		Files:      files,
-		Thumbnails: make(map[string]string),
-		LastScan:   time.Now(),
-	}
-	data, err := json.Marshal(cache)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(getCachePath(root), data, 0644)
 }
 
 // ======= ITEM DELEGATE =======
@@ -323,7 +413,7 @@ func newItemDelegate() itemDelegate { return itemDelegate{list.NewDefaultDelegat
 // ======= MESSAGES =======
 
 type fileFoundMsg item
-type errorMsg error
+type scanDoneMsg struct{}
 type thumbnailMsg struct {
 	path  string
 	thumb string
@@ -332,26 +422,60 @@ type thumbnailMsg struct {
 // ======= MODEL =======
 
 type model struct {
-	mode         string
-	list         list.Model
-	textInput    textinput.Model // search term
-	dirInput     textinput.Model // open-dir prompt
-	files        []item
-	loading      bool
-	rootPath     string
-	errorMessage string
-	gridCols     int
-	cursor       int
-	width        int
-	height       int
-	noThumbs     bool
-	// history picker state
+	mode          string
+	list          list.Model
+	textInput     textinput.Model
+	dirInput      textinput.Model
+	files         []item
+	loading       bool
+	rootPath      string
+	errorMessage  string
+	gridCols      int
+	cursor        int
+	width         int
+	height        int
+	noThumbs      bool
+	config        AppConfig
 	historyDirs   []string
 	historyCursor int
-	prevMode      string // mode to return to when closing history
+	prevMode      string
+	// active scan channels — held in model so fileFoundMsg can drain the same scan
+	scanResults <-chan item
+	scanDone    <-chan struct{}
 }
 
-func newModel(rootPath string, noThumbs bool, startMode string) model {
+// loadCachedFiles populates m.files and m.list from the on-disk cache for m.rootPath.
+func (m *model) loadCachedFiles() {
+	cache, err := loadCache(m.rootPath)
+	if err != nil {
+		logf("loadCachedFiles: no cache for %s: %v", m.rootPath, err)
+		return
+	}
+	m.files = nil
+	for _, path := range cache.Files {
+		thumb := ""
+		if !m.noThumbs {
+			if t, ok := cache.Thumbnails[path]; ok {
+				thumb = t
+			}
+		}
+		fi := item{
+			title:         filepath.Base(path),
+			desc:          path,
+			path:          path,
+			thumbnailPath: thumb,
+		}
+		m.files = append(m.files, fi)
+	}
+	items := make([]list.Item, len(m.files))
+	for i, f := range m.files {
+		items[i] = f
+	}
+	m.list.SetItems(items)
+	logf("loadCachedFiles: %d items from cache", len(m.files))
+}
+
+func newModel(rootPath string, noThumbs bool, startMode string, cfg AppConfig) model {
 	ti := textinput.New()
 	ti.Placeholder = "Search term (empty = show all)..."
 	ti.Focus()
@@ -363,38 +487,23 @@ func newModel(rootPath string, noThumbs bool, startMode string) model {
 	di.CharLimit = 512
 	di.Width = 60
 
+	l := list.New(nil, newItemDelegate(), 0, 0)
+	l.SetFilteringEnabled(false)
+	l.SetShowHelp(false)
+
 	m := model{
 		mode:      startMode,
 		textInput: ti,
 		dirInput:  di,
 		rootPath:  rootPath,
-		list:      list.New(nil, newItemDelegate(), 0, 0),
+		list:      l,
 		gridCols:  4,
 		noThumbs:  noThumbs,
+		config:    cfg,
 	}
 
 	if rootPath != "" {
-		cache, err := loadCache(rootPath)
-		if err == nil {
-			for _, path := range cache.Files {
-				thumb := ""
-				if t, ok := cache.Thumbnails[path]; ok {
-					thumb = t
-				}
-				fi := item{
-					title:         filepath.Base(path),
-					desc:          path,
-					path:          path,
-					thumbnailPath: thumb,
-				}
-				m.files = append(m.files, fi)
-			}
-			items := make([]list.Item, len(m.files))
-			for i, f := range m.files {
-				items[i] = f
-			}
-			m.list.SetItems(items)
-		}
+		m.loadCachedFiles()
 	}
 
 	return m
@@ -404,30 +513,121 @@ func (m model) Init() tea.Cmd {
 	return textinput.Blink
 }
 
+// ======= FILE SCAN =======
+
+// findFilesConcurrent walks root recursively, sends matching items to results,
+// throttles CPU via sleep-after-directory based on MaxCPUPercent.
+func findFilesConcurrent(root, term string, results chan<- item, done chan<- struct{}, cfg AppConfig) {
+	exts := cfg.allExtensions()
+	termLower := strings.ToLower(term)
+
+	pct := cfg.MaxCPUPercent
+	if pct <= 0 || pct > 100 {
+		pct = DefaultMaxCPUPercent
+	}
+	yieldRatio := float64(100-pct) / float64(pct)
+
+	numCPU := runtime.NumCPU()
+	workers := int(float64(numCPU) * float64(pct) / 100.0)
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > maxScanWorkers {
+		workers = maxScanWorkers
+	}
+
+	logf("scan start: root=%s term=%q workers=%d cpu=%d%%", root, term, workers, pct)
+
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+
+	var walk func(dir string)
+	walk = func(dir string) {
+		defer wg.Done()
+
+		t0 := time.Now()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			logf("scan ReadDir error %s: %v", dir, err)
+			return
+		}
+
+		for _, e := range entries {
+			fn := e.Name()
+
+			// Skip hidden files and directories
+			if strings.HasPrefix(fn, ".") {
+				continue
+			}
+
+			fullPath := filepath.Join(dir, fn)
+			if e.IsDir() {
+				wg.Add(1)
+				sem <- struct{}{}
+				go func(p string) {
+					defer func() { <-sem }()
+					walk(p)
+				}(fullPath)
+				continue
+			}
+
+			// matches extension?
+			ext := strings.ToLower(filepath.Ext(e.Name()))
+			if !exts[ext] {
+				continue
+			}
+
+			// matches searchterm?
+			name := e.Name()
+			if termLower != "" && !strings.Contains(strings.ToLower(name), termLower) {
+				continue
+			}
+
+			// yes, add to result list
+			results <- item{title: name, desc: fullPath, path: fullPath}
+		}
+
+		// Throttle: sleep proportional to work time, with 2ms minimum floor
+		if yieldRatio > 0 {
+			elapsed := time.Since(t0)
+			sleep := time.Duration(float64(elapsed)*yieldRatio) + 2*time.Millisecond
+			time.Sleep(sleep)
+		}
+	}
+
+	wg.Add(1)
+	go func() {
+		walk(root)
+		wg.Wait()
+		close(results)
+		close(done)
+		logf("scan complete")
+	}()
+}
+
 // ======= COMMANDS =======
 
-func searchCmd(root, term string) tea.Cmd {
+// startScan launches a scan goroutine and returns the first pump Cmd plus the
+// raw channels so the model can keep draining them in subsequent fileFoundMsgs.
+func startScan(root, term string, cfg AppConfig) (tea.Cmd, <-chan item, <-chan struct{}) {
+	results := make(chan item, 500)
+	done := make(chan struct{})
+	go findFilesConcurrent(root, term, results, done, cfg)
+	return nextScanCmd(results, done), results, done
+}
+
+// nextScanCmd reads exactly one message from the active scan channels.
+// Called once per fileFoundMsg to keep results flowing without re-launching the scan.
+func nextScanCmd(results <-chan item, done <-chan struct{}) tea.Cmd {
 	return func() tea.Msg {
-		results := make(chan item, 100)
-		done := make(chan struct{})
-		thumbJobs := make(chan string, 100)
-		thumbOut := make(chan thumbnailMsg, 100)
-
-		go findFilesConcurrent(root, term, results, done)
-		startThumbnailWorkers(thumbJobs, thumbOut)
-
-		return func() tea.Msg {
-			select {
-			case f, ok := <-results:
-				if ok {
-					return fileFoundMsg(f)
-				}
-			case t := <-thumbOut:
-				return t
-			case <-done:
-				return nil
+		select {
+		case f, ok := <-results:
+			if ok {
+				return fileFoundMsg(f)
 			}
-			return nil
+			return scanDoneMsg{}
+		case <-done:
+			return scanDoneMsg{}
 		}
 	}
 }
@@ -449,25 +649,45 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.files = append(m.files, f)
 		m.list.InsertItem(len(m.files)-1, f)
 
+		// Thumbnail generation runs as a Cmd (not a raw goroutine) so the result
+		// flows back through Update as a thumbnailMsg.
+		var thumbCmd tea.Cmd
 		if !m.noThumbs {
 			fCopy := f
-			go func() {
-				thumb, err := generateThumbnail(fCopy.path)
+			cfgCopy := m.config
+			thumbCmd = func() tea.Msg {
+				thumb, err := generateThumbnail(fCopy.path, cfgCopy)
 				if err != nil {
-					return
+					return nil
 				}
-				_ = func() tea.Msg {
-					return thumbnailMsg{path: fCopy.path, thumb: thumb}
-				}()
-			}()
+				return thumbnailMsg{path: fCopy.path, thumb: thumb}
+			}
 		}
 
-		cache, err := loadCache(m.rootPath)
-		if err != nil {
-			cache = &CacheData{RootPath: m.rootPath, Files: []string{}, Thumbnails: make(map[string]string)}
+		// Drain the SAME channels — never start a new scan here
+		pump := nextScanCmd(m.scanResults, m.scanDone)
+		return m, tea.Batch(pump, thumbCmd)
+
+	case scanDoneMsg:
+		m.loading = false
+		logf("scan done: %d files", len(m.files))
+		// Single cache write at the end of the scan
+		paths := make([]string, len(m.files))
+		thumbs := make(map[string]string)
+		for i, f := range m.files {
+			paths[i] = f.path
+			if f.thumbnailPath != "" {
+				thumbs[f.path] = f.thumbnailPath
+			}
 		}
-		cache.Files = append(cache.Files, f.path)
-		_ = saveCache(m.rootPath, cache.Files)
+		cache := CacheData{
+			RootPath:   m.rootPath,
+			Files:      paths,
+			Thumbnails: thumbs,
+			LastScan:   time.Now(),
+		}
+		data, _ := json.Marshal(cache)
+		_ = os.WriteFile(getCachePath(m.rootPath), data, 0644)
 		return m, nil
 
 	case thumbnailMsg:
@@ -475,12 +695,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if f.path == msg.path {
 				m.files[i].thumbnailPath = msg.thumb
 				m.list.SetItem(i, m.files[i])
-				cache, err := loadCache(m.rootPath)
-				if err != nil {
-					cache = &CacheData{RootPath: m.rootPath, Files: []string{}, Thumbnails: make(map[string]string)}
-				}
-				cache.Thumbnails[f.path] = msg.thumb
-				_ = saveCache(m.rootPath, cache.Files)
 				break
 			}
 		}
@@ -490,7 +704,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKey(msg)
 	}
 
-	// delegate to sub-components
+	// Delegate non-key messages to sub-components (e.g. cursor blink)
 	var cmd tea.Cmd
 	switch m.mode {
 	case modeDirInput:
@@ -504,15 +718,48 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// selectedItem returns the currently focused item in list or grid mode.
+func (m model) selectedItem() (item, bool) {
+	if m.mode == modeList {
+		if sel := m.list.SelectedItem(); sel != nil {
+			return sel.(item), true
+		}
+		return item{}, false
+	}
+	if m.cursor >= 0 && m.cursor < len(m.files) {
+		return m.files[m.cursor], true
+	}
+	return item{}, false
+}
+
+// openHistory switches to modeHistory, or sets an error if no history exists.
+func (m *model) openHistory() {
+	dirs := loadLastDirs()
+	if len(dirs) == 0 {
+		m.errorMessage = "No history yet."
+		return
+	}
+	m.historyDirs = dirs
+	m.historyCursor = 0
+	m.prevMode = m.mode
+	m.mode = modeHistory
+	m.errorMessage = ""
+}
+
 func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
-	// --- Global quit ---
 	if key == "ctrl+c" {
 		return m, tea.Quit
 	}
 
-	// --- History picker mode ---
+	// --- Help mode: any key closes ---
+	if m.mode == modeHelp {
+		m.mode = m.prevMode
+		return m, nil
+	}
+
+	// --- History picker ---
 	if m.mode == modeHistory {
 		switch key {
 		case "q", "esc":
@@ -533,7 +780,6 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				chosen := m.historyDirs[m.historyCursor]
 				if _, err := os.Stat(chosen); os.IsNotExist(err) {
 					removeLastDir(chosen)
-					// refresh list
 					m.historyDirs = loadLastDirs()
 					m.historyCursor = 0
 					m.errorMessage = fmt.Sprintf("Removed (not found): %s", chosen)
@@ -545,7 +791,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// --- Dir input mode ---
+	// --- Dir input ---
 	if m.mode == modeDirInput {
 		switch key {
 		case "esc":
@@ -572,17 +818,43 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// --- Global shortcuts available in search, list, AND grid ---
+	switch key {
+	case "?":
+		m.prevMode = m.mode
+		m.mode = modeHelp
+		return m, nil
+	// case "o":
+	case "/":
+		m.prevMode = m.mode
+		m.mode = modeDirInput
+		m.dirInput.SetValue("")
+		m.dirInput.Focus()
+		return m, nil
+	// case "h", "f7":
+	case "f7":
+		m.openHistory()
+		return m, nil
+	}
+
 	// --- Search mode ---
 	if m.mode == modeSearch {
 		switch key {
-		case "esc", "q":
+		// case "esc", "q":
+		case "esc":
 			return m, tea.Quit
 		case "enter":
 			m.mode = modeList
 			m.loading = true
 			m.errorMessage = ""
+			m.files = nil
+			m.list.SetItems(nil)
 			addLastDir(m.rootPath)
-			return m, searchCmd(m.rootPath, m.textInput.Value())
+			logf("search: root=%s term=%q", m.rootPath, m.textInput.Value())
+			cmd, results, done := startScan(m.rootPath, m.textInput.Value(), m.config)
+			m.scanResults = results
+			m.scanDone = done
+			return m, cmd
 		default:
 			var cmd tea.Cmd
 			m.textInput, cmd = m.textInput.Update(msg)
@@ -596,32 +868,9 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 
 	case "esc":
-		// back to search
 		m.mode = modeSearch
 		m.loading = false
 		m.textInput.Focus()
-		return m, nil
-
-	case "o":
-		// open dir prompt
-		m.prevMode = m.mode
-		m.mode = modeDirInput
-		m.dirInput.SetValue("")
-		m.dirInput.Focus()
-		return m, nil
-
-	case "h":
-		// show history
-		dirs := loadLastDirs()
-		if len(dirs) == 0 {
-			m.errorMessage = "No history yet."
-			return m, nil
-		}
-		m.historyDirs = dirs
-		m.historyCursor = 0
-		m.prevMode = m.mode
-		m.mode = modeHistory
-		m.errorMessage = ""
 		return m, nil
 
 	case "tab":
@@ -645,7 +894,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case "r":
+	case "s", "S":
 		rand.Shuffle(len(m.files), func(i, j int) {
 			m.files[i], m.files[j] = m.files[j], m.files[i]
 		})
@@ -659,39 +908,39 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "R":
 		if len(m.files) > 0 {
 			f := m.files[rand.IntN(len(m.files))]
+			logf("random open: %s", f.path)
 			if err := openFile(f.path); err != nil {
 				m.errorMessage = fmt.Sprintf("Error opening file: %v", err)
+				logf("random open error: %v", err)
 			}
 		}
 		return m, nil
 
-	case "O":
-		// open file manager for selected item
-		var f item
-		if m.mode == modeList {
-			if sel := m.list.SelectedItem(); sel != nil {
-				f = sel.(item)
-			}
-		} else if m.cursor < len(m.files) {
-			f = m.files[m.cursor]
-		}
-		if f.path != "" {
+	case "f5":
+		m.files = nil
+		m.list.SetItems(nil)
+		m.loading = true
+		m.errorMessage = ""
+		m.textInput.SetValue("")
+		logf("f5 rescan: %s", m.rootPath)
+		cmd, results, done := startScan(m.rootPath, "", m.config)
+		m.scanResults = results
+		m.scanDone = done
+		return m, cmd
+
+	case "f6":
+		if f, ok := m.selectedItem(); ok {
+			logf("open file manager: %s", f.path)
 			if err := openFileManager(f.path); err != nil {
 				m.errorMessage = fmt.Sprintf("Error: %v", err)
 			}
 		}
 		return m, nil
 
+	// case "O", "enter":
 	case "enter":
-		var f item
-		if m.mode == modeList {
-			if sel := m.list.SelectedItem(); sel != nil {
-				f = sel.(item)
-			}
-		} else if m.cursor < len(m.files) {
-			f = m.files[m.cursor]
-		}
-		if f.path != "" {
+		if f, ok := m.selectedItem(); ok {
+			logf("open file: %s", f.path)
 			if err := openFile(f.path); err != nil {
 				m.errorMessage = fmt.Sprintf("Error opening file: %v", err)
 			}
@@ -722,7 +971,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// --- List mode: delegate to bubbles list ---
+	// --- List mode: pass remaining keys to bubbles list for paging, arrows, etc. ---
 	if m.mode == modeList {
 		var cmd tea.Cmd
 		m.list, cmd = m.list.Update(msg)
@@ -746,25 +995,8 @@ func (m model) switchDir(dir string) (tea.Model, tea.Cmd) {
 	m.textInput.SetValue("")
 	m.textInput.Focus()
 	addLastDir(abs)
-
-	// reload cache for new dir
-	cache, err := loadCache(abs)
-	if err == nil {
-		for _, path := range cache.Files {
-			thumb := ""
-			if t, ok := cache.Thumbnails[path]; ok {
-				thumb = t
-			}
-			fi := item{title: filepath.Base(path), desc: path, path: path, thumbnailPath: thumb}
-			m.files = append(m.files, fi)
-		}
-		items := make([]list.Item, len(m.files))
-		for i, f := range m.files {
-			items[i] = f
-		}
-		m.list.SetItems(items)
-	}
-
+	logf("switchDir: %s", abs)
+	m.loadCachedFiles()
 	return m, nil
 }
 
@@ -774,7 +1006,42 @@ func (m model) View() string {
 	hlStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("170"))
 	errStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
 
+	// Global hint shown in search, list, and grid
+	//globalHint := "  " + hlStyle.Render("o") + ":dir  " +
+	//	hlStyle.Render("F7/h") + ":history  " +
+	//	hlStyle.Render("?") + ":help  " +
+	//	hlStyle.Render("q") + ":quit"
+
+	globalHint := "  " + hlStyle.Render("/") + ":dir  " +
+		hlStyle.Render("F7") + ":history  " +
+		hlStyle.Render("?") + ":help  " +
+		hlStyle.Render("esc") + ":quit"
+
 	switch m.mode {
+
+	case modeHelp:
+		hl := lipgloss.NewStyle().Foreground(lipgloss.Color("170")).Bold(true)
+		var b strings.Builder
+		b.WriteString(lipgloss.NewStyle().Bold(true).Render("Keyboard shortcuts") + "\n\n")
+		rows := [][2]string{
+			{"Enter", "Open selected file"},
+			{"R", "Open a random file"},
+			{"S", "Shuffle file list"},
+			{"F5", "Rescan directory (clear search)"},
+			{"F6", "Open file manager at selected file"},
+			{"F7 / h", "Show directory history"},
+			{"Tab", "Toggle list / grid view"},
+			{"F3 / F4, -/=", "Decrease / increase grid columns"},
+			{"/", "Open a different directory"},
+			{"Esc", "Back to search"},
+			{"?", "This help screen (any key to close)"},
+			{"esc / Ctrl+C", "Quit"},
+		}
+		for _, row := range rows {
+			b.WriteString(fmt.Sprintf("  %-18s  %s\n", hl.Render(row[0]), row[1]))
+		}
+		b.WriteString("\nPress any key to close.")
+		return docStyle.Render(b.String())
 
 	case modeHistory:
 		var b strings.Builder
@@ -791,14 +1058,13 @@ func (m model) View() string {
 		if m.errorMessage != "" {
 			b.WriteString("\n" + errStyle.Render(m.errorMessage) + "\n")
 		}
-		b.WriteString("\n↑/↓: navigate | Enter: open | Esc: back | q: quit")
+		b.WriteString("\n↑/↓: navigate | Enter: open | Esc/q: back")
 		return docStyle.Render(b.String())
 
 	case modeDirInput:
 		return docStyle.Render(fmt.Sprintf(
-			"Open directory:\n\n%s\n\n%s",
+			"Open directory:\n\n%s\n\nEnter: confirm | Esc: cancel",
 			m.dirInput.View(),
-			"Enter: confirm | Esc: cancel",
 		))
 
 	case modeSearch:
@@ -806,31 +1072,32 @@ func (m model) View() string {
 		if m.errorMessage != "" {
 			errLine = "\n" + errStyle.Render(m.errorMessage)
 		}
+		hint := "Enter: search" + globalHint
 		return docStyle.Render(fmt.Sprintf(
-			"Directory: %s\n\nSearch (empty = all):\n%s\n\n%s%s",
+			"Directory: %s\n\nSearch (empty = show all):\n%s\n\n%s%s",
 			m.rootPath,
 			m.textInput.View(),
-			"Enter: search | o: open dir | h: history | q: quit",
+			hint,
 			errLine,
 		))
 
 	case modeList:
 		status := ""
 		if m.loading {
-			status = fmt.Sprintf("Scanning %s...\n\n", m.rootPath)
+			status = fmt.Sprintf("Scanning %s... (%d found)\n\n", m.rootPath, len(m.files))
 		}
 		errLine := ""
 		if m.errorMessage != "" {
 			errLine = errStyle.Render(m.errorMessage) + "\n"
 		}
-		hint := hlStyle.Render("Enter") + ":open  " +
-			hlStyle.Render("Tab") + ":grid  " +
-			hlStyle.Render("o") + ":dir  " +
-			hlStyle.Render("h") + ":history  " +
-			hlStyle.Render("O") + ":filemanager  " +
+		hint := hlStyle.Render("O/Enter") + ":open  " +
 			hlStyle.Render("R") + ":random  " +
-			hlStyle.Render("Esc") + ":search  " +
-			hlStyle.Render("q") + ":quit"
+			hlStyle.Render("S") + ":shuffle  " +
+			hlStyle.Render("Tab") + ":grid  " +
+			hlStyle.Render("F5") + ":rescan  " +
+			hlStyle.Render("F6") + ":filemgr  " +
+			hlStyle.Render("Esc") + ":search" +
+			globalHint
 		return docStyle.Render(status + errLine + m.list.View() + "\n" + hint)
 
 	case modeGrid:
@@ -870,7 +1137,7 @@ func (m model) renderGrid() string {
 		maxNameLen = 2
 	}
 
-	itemHeight := 7 // top-border + 4 thumb + bot-border + name
+	itemHeight := 7
 	maxRows := (m.height - 4) / itemHeight
 	if maxRows < 1 {
 		maxRows = 1
@@ -890,11 +1157,12 @@ func (m model) renderGrid() string {
 	}
 
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("Grid %d×  [%d/%d]  Tab:list  -/+:cols  r:shuffle  R:random  o:dir  h:history  q:quit\n\n",
-		m.gridCols, m.cursor+1, len(m.files)))
+	b.WriteString(fmt.Sprintf(
+		"Grid %d×  [%d/%d]  Tab:list  -/+:cols  S:shuffle  R:random  O/Enter:open  F5:rescan  F6:filemgr  F7/h:history  o:dir  ?:help  q:quit\n\n",
+		m.gridCols, m.cursor+1, len(m.files),
+	))
 
 	for row := startRow; row < startRow+maxRows && row < totalRows; row++ {
-		// top border row
 		for col := 0; col < m.gridCols; col++ {
 			idx := row*m.gridCols + col
 			if idx >= len(m.files) {
@@ -909,7 +1177,6 @@ func (m model) renderGrid() string {
 		}
 		b.WriteString("\n")
 
-		// thumbnail lines
 		for thumbLine := 0; thumbLine < 4; thumbLine++ {
 			for col := 0; col < m.gridCols; col++ {
 				idx := row*m.gridCols + col
@@ -939,7 +1206,6 @@ func (m model) renderGrid() string {
 			b.WriteString("\n")
 		}
 
-		// bottom border row
 		for col := 0; col < m.gridCols; col++ {
 			idx := row*m.gridCols + col
 			if idx >= len(m.files) {
@@ -954,7 +1220,6 @@ func (m model) renderGrid() string {
 		}
 		b.WriteString("\n")
 
-		// filename row
 		for col := 0; col < m.gridCols; col++ {
 			idx := row*m.gridCols + col
 			if idx >= len(m.files) {
@@ -986,65 +1251,6 @@ func (m model) renderGrid() string {
 		b.WriteString(fmt.Sprintf("\n%s\n", m.files[m.cursor].title))
 	}
 	return b.String()
-}
-
-// ======= FILE SCAN =======
-
-func findFilesConcurrent(root, term string, results chan<- item, done chan<- struct{}) {
-	term = strings.ToLower(term)
-	extensions := map[string]bool{
-		".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".wmv": true, ".flv": true,
-		".jpg": true, ".jpeg": true, ".png": true, ".bmp": true, ".webp": true,
-	}
-	jobs := make(chan string, 100)
-	var wg sync.WaitGroup
-
-	for i := 0; i < maxScanWorkers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for path := range jobs {
-				entries, err := os.ReadDir(path)
-				if err != nil {
-					continue
-				}
-				for _, entry := range entries {
-					fullPath := filepath.Join(path, entry.Name())
-					if entry.IsDir() {
-						jobs <- fullPath
-					} else {
-						ext := strings.ToLower(filepath.Ext(entry.Name()))
-						if extensions[ext] && strings.Contains(strings.ToLower(entry.Name()), term) {
-							results <- item{
-								title: entry.Name(),
-								desc:  fullPath,
-								path:  fullPath,
-							}
-						}
-					}
-				}
-			}
-		}()
-	}
-
-	go func() { jobs <- root }()
-	go func() {
-		wg.Wait()
-		close(results)
-		done <- struct{}{}
-	}()
-}
-
-func startThumbnailWorkers(files <-chan string, out chan<- thumbnailMsg) {
-	for i := 0; i < maxThumbWorkers; i++ {
-		go func() {
-			for path := range files {
-				if thumb, err := generateThumbnail(path); err == nil {
-					out <- thumbnailMsg{path: path, thumb: thumb}
-				}
-			}
-		}()
-	}
 }
 
 // ======= OPEN =======
@@ -1079,8 +1285,10 @@ func openFileManager(path string) error {
 // ======= MAIN =======
 
 func main() {
+	initLogger()
+
 	noThumbs := false
-	rootPath := ""
+	rootPath := "."
 
 	for _, arg := range os.Args[1:] {
 		if arg == "--no-thumbs" {
@@ -1090,39 +1298,32 @@ func main() {
 		}
 	}
 
-	var startMode string
+	cfg := loadConfig()
 
 	if rootPath != "" {
-		// Path given: validate, save, start at search screen
 		if _, err := os.Stat(rootPath); os.IsNotExist(err) {
 			fmt.Fprintf(os.Stderr, "Error: path does not exist: %s\n", rootPath)
 			os.Exit(1)
 		}
 		abs, _ := filepath.Abs(rootPath)
 		rootPath = abs
-		addLastDir(rootPath)
-		startMode = modeSearch
 	} else {
-		// No path: check history
-		dirs := loadLastDirs()
-		if len(dirs) == 0 {
-			fmt.Fprintln(os.Stderr, "Usage: randomvideo [--no-thumbs] <path>")
-			os.Exit(1)
+		cwd, err := os.Getwd()
+		if err != nil {
+			cwd = "."
 		}
-		// Start directly in history picker
-		startMode = modeHistory
+		rootPath = cwd
 	}
 
-	m := newModel(rootPath, noThumbs, startMode)
-	if startMode == modeHistory {
-		m.historyDirs = loadLastDirs()
-		m.historyCursor = 0
-		m.prevMode = "" // quitting history with no prevMode = exit
-	}
+	addLastDir(rootPath)
+	logf("main: rootPath=%s noThumbs=%v", rootPath, noThumbs)
+
+	m := newModel(rootPath, noThumbs, modeSearch, cfg)
 
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		logf("fatal: %v", err)
 		os.Exit(1)
 	}
 }
