@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -220,6 +221,11 @@ func removeLastDir(dir string) {
 // ======= THUMBNAIL =======
 
 func renderThumbnail(path string, width, height uint) string {
+	key := fmt.Sprintf("%s\x00%d\x00%d", path, width, height)
+	if v, ok := thumbRenderCache.Load(key); ok {
+		return v.(string)
+	}
+
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
@@ -255,10 +261,16 @@ func renderThumbnail(path string, width, height uint) string {
 			sb.WriteString("\n")
 		}
 	}
-	return sb.String()
+	result := sb.String()
+	thumbRenderCache.Store(key, result)
+	return result
 }
 
 var docStyle = lipgloss.NewStyle().Margin(1, 2)
+
+// thumbRenderCache caches rendered ANSI thumbnail strings by file path.
+// Avoids re-decoding and re-rendering images on every View() call.
+var thumbRenderCache sync.Map // map[string]string
 
 // ======= FILE ITEM =======
 
@@ -442,9 +454,16 @@ type model struct {
 	// active scan channels — held in model so fileFoundMsg can drain the same scan
 	scanResults <-chan item
 	scanDone    <-chan struct{}
+	scanCancel  context.CancelFunc // cancels the running scan goroutine
 }
 
-// loadCachedFiles populates m.files and m.list from the on-disk cache for m.rootPath.
+// cancelScan stops any running scan goroutine if one is active.
+func cancelScan(cancel *context.CancelFunc) {
+	if *cancel != nil {
+		(*cancel)()
+		*cancel = nil
+	}
+}
 func (m *model) loadCachedFiles() {
 	cache, err := loadCache(m.rootPath)
 	if err != nil {
@@ -517,7 +536,8 @@ func (m model) Init() tea.Cmd {
 
 // findFilesConcurrent walks root recursively, sends matching items to results,
 // throttles CPU via sleep-after-directory based on MaxCPUPercent.
-func findFilesConcurrent(root, term string, results chan<- item, done chan<- struct{}, cfg AppConfig) {
+// The scan stops early if ctx is cancelled.
+func findFilesConcurrent(ctx context.Context, root, term string, results chan<- item, done chan<- struct{}, cfg AppConfig) {
 	exts := cfg.allExtensions()
 	termLower := strings.ToLower(term)
 
@@ -544,6 +564,13 @@ func findFilesConcurrent(root, term string, results chan<- item, done chan<- str
 	var walk func(dir string)
 	walk = func(dir string) {
 		defer wg.Done()
+
+		// Stop early if scan was cancelled
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
 
 		t0 := time.Now()
 		entries, err := os.ReadDir(dir)
@@ -584,7 +611,11 @@ func findFilesConcurrent(root, term string, results chan<- item, done chan<- str
 			}
 
 			// yes, add to result list
-			results <- item{title: name, desc: fullPath, path: fullPath}
+			select {
+			case results <- item{title: name, desc: fullPath, path: fullPath}:
+			case <-ctx.Done():
+				return
+			}
 		}
 
 		// Throttle: sleep proportional to work time, with 2ms minimum floor
@@ -596,8 +627,8 @@ func findFilesConcurrent(root, term string, results chan<- item, done chan<- str
 	}
 
 	wg.Add(1)
+	go walk(root)
 	go func() {
-		walk(root)
 		wg.Wait()
 		close(results)
 		close(done)
@@ -609,11 +640,13 @@ func findFilesConcurrent(root, term string, results chan<- item, done chan<- str
 
 // startScan launches a scan goroutine and returns the first pump Cmd plus the
 // raw channels so the model can keep draining them in subsequent fileFoundMsgs.
-func startScan(root, term string, cfg AppConfig) (tea.Cmd, <-chan item, <-chan struct{}) {
+// The returned cancel func must be called when starting a new scan.
+func startScan(root, term string, cfg AppConfig) (tea.Cmd, <-chan item, <-chan struct{}, context.CancelFunc) {
 	results := make(chan item, 500)
 	done := make(chan struct{})
-	go findFilesConcurrent(root, term, results, done, cfg)
-	return nextScanCmd(results, done), results, done
+	ctx, cancel := context.WithCancel(context.Background())
+	go findFilesConcurrent(ctx, root, term, results, done, cfg)
+	return nextScanCmd(results, done), results, done, cancel
 }
 
 // nextScanCmd reads exactly one message from the active scan channels.
@@ -693,8 +726,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case thumbnailMsg:
 		for i, f := range m.files {
 			if f.path == msg.path {
+				if i >= len(m.list.Items()) {
+					break
+				}
 				m.files[i].thumbnailPath = msg.thumb
 				m.list.SetItem(i, m.files[i])
+				// Invalidate any cached renders for the old/new thumb path
+				thumbRenderCache.Delete(fmt.Sprintf("%s\x00%d\x00%d", msg.thumb, 12, 8))
 				break
 			}
 		}
@@ -850,10 +888,12 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.files = nil
 			m.list.SetItems(nil)
 			addLastDir(m.rootPath)
+			cancelScan(&m.scanCancel)
 			logf("search: root=%s term=%q", m.rootPath, m.textInput.Value())
-			cmd, results, done := startScan(m.rootPath, m.textInput.Value(), m.config)
+			cmd, results, done, cancel := startScan(m.rootPath, m.textInput.Value(), m.config)
 			m.scanResults = results
 			m.scanDone = done
+			m.scanCancel = cancel
 			return m, cmd
 		default:
 			var cmd tea.Cmd
@@ -922,10 +962,12 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loading = true
 		m.errorMessage = ""
 		m.textInput.SetValue("")
+		cancelScan(&m.scanCancel)
 		logf("f5 rescan: %s", m.rootPath)
-		cmd, results, done := startScan(m.rootPath, "", m.config)
+		cmd, results, done, cancel := startScan(m.rootPath, "", m.config)
 		m.scanResults = results
 		m.scanDone = done
+		m.scanCancel = cancel
 		return m, cmd
 
 	case "f6":
@@ -985,6 +1027,8 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // switchDir resets state and transitions to modeSearch for the new directory.
 func (m model) switchDir(dir string) (tea.Model, tea.Cmd) {
 	abs, _ := filepath.Abs(dir)
+	cancelScan(&m.scanCancel) // m is a copy here; cancel the func if set
+	m.scanCancel = nil
 	m.rootPath = abs
 	m.files = nil
 	m.list.SetItems(nil)
@@ -1121,9 +1165,6 @@ func (m model) renderGrid() string {
 	}
 
 	hlStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("170"))
-	borderTop := hlStyle.Render("┌" + strings.Repeat("─", thumbCellWidth) + "┐")
-	borderBot := hlStyle.Render("└" + strings.Repeat("─", thumbCellWidth) + "┘")
-	blankThumb := strings.Repeat(" ", thumbCellWidth)
 
 	cellWidth := thumbCellWidth
 	available := m.width - m.gridCols
@@ -1132,6 +1173,12 @@ func (m model) renderGrid() string {
 			cellWidth = w
 		}
 	}
+
+	// Build border/blank only after cellWidth is final
+	borderTop := hlStyle.Render("┌" + strings.Repeat("─", cellWidth) + "┐")
+	borderBot := hlStyle.Render("└" + strings.Repeat("─", cellWidth) + "┘")
+	blankThumb := strings.Repeat(" ", cellWidth)
+
 	maxNameLen := cellWidth - 2
 	if maxNameLen < 2 {
 		maxNameLen = 2
@@ -1186,7 +1233,7 @@ func (m model) renderGrid() string {
 				f := m.files[idx]
 				var thumbLines []string
 				if f.thumbnailPath != "" {
-					thumbLines = strings.Split(renderThumbnail(f.thumbnailPath, thumbCellWidth, 8), "\n")
+					thumbLines = strings.Split(renderThumbnail(f.thumbnailPath, uint(cellWidth), 8), "\n")
 				}
 				line := blankThumb
 				if thumbLine < len(thumbLines) && thumbLines[thumbLine] != "" {
