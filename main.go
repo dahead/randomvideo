@@ -590,8 +590,8 @@ func findFilesConcurrent(ctx context.Context, root, term string, results chan<- 
 			fullPath := filepath.Join(dir, fn)
 			if e.IsDir() {
 				wg.Add(1)
-				sem <- struct{}{}
 				go func(p string) {
+					sem <- struct{}{}
 					defer func() { <-sem }()
 					walk(p)
 				}(fullPath)
@@ -1218,7 +1218,7 @@ func (m model) renderGrid() string {
 			if idx == m.cursor {
 				b.WriteString(borderTop)
 			} else {
-				b.WriteString(strings.Repeat(" ", thumbCellWidth+2))
+				b.WriteString(strings.Repeat(" ", cellWidth+2))
 			}
 			b.WriteString(" ")
 		}
@@ -1261,7 +1261,7 @@ func (m model) renderGrid() string {
 			if idx == m.cursor {
 				b.WriteString(borderBot)
 			} else {
-				b.WriteString(strings.Repeat(" ", thumbCellWidth+2))
+				b.WriteString(strings.Repeat(" ", cellWidth+2))
 			}
 			b.WriteString(" ")
 		}
@@ -1274,7 +1274,7 @@ func (m model) renderGrid() string {
 			}
 			f := m.files[idx]
 			name := filepath.Base(f.path)
-			if cellWidth <= 10 {
+			if maxNameLen < 16 {
 				name = strings.TrimSuffix(name, filepath.Ext(name))
 			}
 			if len(name) > maxNameLen {
