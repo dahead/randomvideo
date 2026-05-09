@@ -272,7 +272,14 @@ func (a *App) renderGridHD(b *strings.Builder) {
 			cellY := startY + r*cellRowH
 
 			if emitImages {
-				if seq := kittyTileFor(f.Path, bucket, uint32(cellW-1), uint32(imgRows)); seq != "" {
+				seq := ""
+				if a.isVideo(f.Path) {
+					seq = kittyAnimFor(f.Path, bucket, uint32(cellW-1), uint32(imgRows))
+				}
+				if seq == "" {
+					seq = kittyTileFor(f.Path, bucket, uint32(cellW-1), uint32(imgRows))
+				}
+				if seq != "" {
 					b.WriteString(term.MoveTo(cellY, cellX))
 					b.WriteString(seq)
 				}
