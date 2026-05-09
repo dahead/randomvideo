@@ -72,23 +72,24 @@ func (a *App) writeLineAt(b *strings.Builder, row int, s string) {
 }
 
 func (a *App) renderSearch(b *strings.Builder) {
-	a.writeLineAt(b, 1, bold("randomvideo")+"  "+dimStyle(a.rootPath))
-	a.writeLineAt(b, 3, "Search (empty = show all):")
+	a.renderBackdrop(b)
 
-	cursor := strings.Repeat(" ", a.searchCursorPos) + accent("█")
-	a.writeLineAt(b, 4, "  "+a.searchInput)
-	a.writeLineAt(b, 5, "  "+cursor)
+	hint := dimStyle("Enter") + " search   " +
+		dimStyle("/") + " dir   " +
+		dimStyle("F7") + " history   " +
+		dimStyle("?") + " help   " +
+		dimStyle("Esc") + " quit"
 
-	hint := dimStyle("Enter") + ": search   " +
-		dimStyle("/") + ": dir   " +
-		dimStyle("F7") + ": history   " +
-		dimStyle("?") + ": help   " +
-		dimStyle("Esc") + ": quit"
-	a.writeLineAt(b, 7, hint)
-
-	if a.errorMessage != "" {
-		a.writeLineAt(b, 9, errStyle(summarizeError(a.errorMessage)))
+	inner := a.cardInnerWidth()
+	input := renderInputLine(a.searchInput, a.searchCursorPos, inner-1)
+	lines := []string{
+		dimStyle("Filter (empty = show all)"),
+		input,
 	}
+	if a.errorMessage != "" {
+		lines = append(lines, errStyle(summarizeError(a.errorMessage)))
+	}
+	a.drawCenteredCard(b, "Filter", lines, hint, inner)
 }
 
 func (a *App) renderList(b *strings.Builder) {
@@ -380,13 +381,148 @@ func (a *App) renderHistory(b *strings.Builder) {
 }
 
 func (a *App) renderDirInput(b *strings.Builder) {
-	a.writeLineAt(b, 1, bold("Open directory"))
-	a.writeLineAt(b, 3, a.dirInputValue)
-	cursor := strings.Repeat(" ", a.dirInputCursor) + accent("█")
-	a.writeLineAt(b, 4, cursor)
-	a.writeLineAt(b, a.rows-1,
-		dimStyle("Enter")+": confirm   "+dimStyle("Esc")+": cancel",
-	)
+	switch a.prevMode {
+	case modeList:
+		a.renderList(b)
+	case modeGrid:
+		a.renderGrid(b)
+	default:
+		a.renderBackdrop(b)
+	}
+
+	hint := dimStyle("Enter") + " confirm   " + dimStyle("Esc") + " cancel"
+
+	inner := a.cardInnerWidth()
+	input := renderInputLine(a.dirInputValue, a.dirInputCursor, inner-1)
+	lines := []string{
+		dimStyle("Path (absolute or relative)"),
+		input,
+	}
+	a.drawCenteredCard(b, "Open directory", lines, hint, inner)
+}
+
+// renderBackdrop paints a minimal background (title + current root path) so
+// modal popups don't sit on a fully empty screen when no list/grid mode is
+// underneath.
+func (a *App) renderBackdrop(b *strings.Builder) {
+	a.writeLineAt(b, 1, bold("randomvideo")+"  "+dimStyle(a.rootPath))
+}
+
+// cardInnerWidth picks a content width for centered popups: roughly two
+// thirds of the terminal, clamped so the card stays readable on tiny and
+// gigantic terminals alike.
+func (a *App) cardInnerWidth() int {
+	w := a.cols * 2 / 3
+	if w < 32 {
+		w = 32
+	}
+	if w > a.cols-4 {
+		w = a.cols - 4
+	}
+	if w < 10 {
+		w = 10
+	}
+	return w
+}
+
+// renderInputLine draws an editable text line with an inline reverse-video
+// cursor block. The visible region is at most maxW cells wide; when the
+// value overflows, the window scrolls horizontally so the cursor stays in
+// view. Output is padded to maxW so card alignment is preserved.
+func renderInputLine(value string, cursorPos, maxW int) string {
+	if maxW <= 0 {
+		return ""
+	}
+	r := []rune(value)
+	if cursorPos < 0 {
+		cursorPos = 0
+	}
+	if cursorPos > len(r) {
+		cursorPos = len(r)
+	}
+
+	// Reserve one cell for the cursor block when it sits past the last
+	// character; this also keeps a stable trailing caret on empty input.
+	winW := maxW
+	start := 0
+	if cursorPos >= winW {
+		start = cursorPos - winW + 1
+	}
+	end := start + winW
+	if end > len(r) {
+		end = len(r)
+	}
+	visible := r[start:end]
+	relCursor := cursorPos - start
+
+	var out strings.Builder
+	for i, ch := range visible {
+		if i == relCursor {
+			out.WriteString("\x1b[7m")
+			out.WriteRune(ch)
+			out.WriteString("\x1b[27m")
+		} else {
+			out.WriteRune(ch)
+		}
+	}
+	if relCursor >= len(visible) {
+		out.WriteString("\x1b[7m \x1b[27m")
+	}
+
+	cur := term.VisibleWidth(out.String())
+	if cur < maxW {
+		out.WriteString(strings.Repeat(" ", maxW-cur))
+	}
+	return out.String()
+}
+
+// drawCenteredCard renders a bordered popup centered on the screen with a
+// title bar, body lines, and a hint footer. innerW is the content width
+// (excluding the two border columns); callers should size lines to that
+// width when they need exact padding.
+func (a *App) drawCenteredCard(b *strings.Builder, title string, lines []string, hint string, innerW int) {
+	if innerW < 8 {
+		innerW = 8
+	}
+	cardW := innerW + 2
+	bodyRows := len(lines)
+	cardH := 1 + 1 + 1 + bodyRows + 1 + 1 + 1 // top, title, sep, body, sep, hint, bottom
+
+	startY := (a.rows - cardH) / 2
+	if startY < 1 {
+		startY = 1
+	}
+	startX := (a.cols - cardW) / 2
+	if startX < 1 {
+		startX = 1
+	}
+
+	border := strings.Repeat("─", innerW)
+	sep := accent("├") + accent(border) + accent("┤")
+	bar := accent("│")
+
+	b.WriteString(term.MoveTo(startY, startX))
+	b.WriteString(accent("┌") + accent(border) + accent("┐"))
+
+	b.WriteString(term.MoveTo(startY+1, startX))
+	b.WriteString(bar + term.PadRight(" "+bold(title), innerW) + bar)
+
+	b.WriteString(term.MoveTo(startY+2, startX))
+	b.WriteString(sep)
+
+	for i, l := range lines {
+		b.WriteString(term.MoveTo(startY+3+i, startX))
+		b.WriteString(bar + " " + term.PadRight(l, innerW-1) + bar)
+	}
+
+	b.WriteString(term.MoveTo(startY+3+bodyRows, startX))
+	b.WriteString(sep)
+
+	b.WriteString(term.MoveTo(startY+4+bodyRows, startX))
+	b.WriteString(bar + term.PadRight(" "+hint, innerW) + bar)
+
+	b.WriteString(term.MoveTo(startY+5+bodyRows, startX))
+	b.WriteString(accent("└") + accent(border) + accent("┘"))
 }
 
 func (a *App) renderHelp(b *strings.Builder) {
