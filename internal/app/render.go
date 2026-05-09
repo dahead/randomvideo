@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"randomvideo/internal/config"
+	"randomvideo/internal/genqueue"
 	"randomvideo/internal/hd"
 	"randomvideo/internal/term"
 )
@@ -242,6 +243,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	startRow := scrollStart(cursorRow, totalRows, rows)
 
 	bucket := config.PickThumbBucket((cellW - 1) * a.cellPxW)
+	a.scheduleVisibleAndAhead(startRow, rows, totalRows, bucket)
 
 	// Cheap re-emit guard: only retransmit images when the visible-set
 	// layout changes. Cursor movement inside a stable layout just refreshes
@@ -270,7 +272,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 			cellY := startY + r*cellRowH
 
 			if emitImages {
-				if seq := kittyTileFor(f.Path, bucket, uint32(cellW-1), uint32(imgRows), a.cfg); seq != "" {
+				if seq := kittyTileFor(f.Path, bucket, uint32(cellW-1), uint32(imgRows)); seq != "" {
 					b.WriteString(term.MoveTo(cellY, cellX))
 					b.WriteString(seq)
 				}
@@ -306,6 +308,33 @@ func (a *App) writeGridHeader(b *strings.Builder) {
 	}
 	a.writeLineAt(b, 1, header)
 	a.writeLineAt(b, 2, dimStyle(a.rootPath))
+}
+
+// scheduleVisibleAndAhead asks the generator pool to produce thumbnails for
+// the visible grid range plus two pages of look-ahead in either direction,
+// at the given bucket width. Video files additionally get GIF jobs so the
+// animation stage can pick them up. Pool deduplicates requests, so calling
+// this every render is cheap.
+func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket int) {
+	if a.pool == nil {
+		return
+	}
+	rng := visibleRows * 2
+	from := (startRow - rng) * a.gridCols
+	to := (startRow + visibleRows + rng) * a.gridCols
+	if from < 0 {
+		from = 0
+	}
+	if to > len(a.files) {
+		to = len(a.files)
+	}
+	for i := from; i < to; i++ {
+		p := a.files[i].Path
+		a.pool.Request(p, genqueue.KindThumb, bucket)
+		if a.isVideo(p) {
+			a.pool.Request(p, genqueue.KindGif, bucket)
+		}
+	}
 }
 
 // scrollStart returns the topmost visible grid row so that cursorRow is

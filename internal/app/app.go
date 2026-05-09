@@ -10,6 +10,7 @@ import (
 
 	"randomvideo/internal/cache"
 	"randomvideo/internal/config"
+	"randomvideo/internal/genqueue"
 	"randomvideo/internal/logger"
 	"randomvideo/internal/scan"
 	"randomvideo/internal/term"
@@ -48,6 +49,7 @@ func Run(rootPath string, cfg config.AppConfig) error {
 		rootPath: rootPath,
 		t:        t,
 		events:   make(chan term.Event, 128),
+		redraw:   make(chan struct{}, 1),
 		cols:     cols,
 		rows:     rows,
 		mode:     modeSearch,
@@ -57,6 +59,7 @@ func Run(rootPath string, cfg config.AppConfig) error {
 		cellPxH:  pxH,
 		sortMode: sortNameAsc,
 	}
+	a.pool = genqueue.New(cfg, a.requestRedraw)
 
 	go term.Pump(t.In(), int(t.In().Fd()), a.events)
 
@@ -67,7 +70,8 @@ func Run(rootPath string, cfg config.AppConfig) error {
 }
 
 // loop is the main event dispatcher. It multiplexes terminal input with
-// active scan results so the UI stays responsive while scanning.
+// active scan results and background generator wake-ups so the UI stays
+// responsive while scanning and ffmpeg fills the cache in the background.
 func (a *App) loop() error {
 	for {
 		select {
@@ -86,8 +90,19 @@ func (a *App) loop() error {
 			if ok {
 				a.handleScanComplete()
 			}
+		case <-a.redraw:
+			// A background generator completed a job; fall through to render.
 		}
 		a.render()
+	}
+}
+
+// requestRedraw signals the main loop to repaint. Safe for any goroutine to
+// call. Coalesced via the buffered channel.
+func (a *App) requestRedraw() {
+	select {
+	case a.redraw <- struct{}{}:
+	default:
 	}
 }
 

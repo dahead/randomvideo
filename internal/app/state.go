@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"randomvideo/internal/config"
+	"randomvideo/internal/genqueue"
 	"randomvideo/internal/scan"
 	"randomvideo/internal/term"
 )
@@ -109,6 +110,16 @@ type App struct {
 	// used by the grid renderer. User-adjustable via the zoom hotkeys
 	// and persisted into AppConfig.GridZoom.
 	gridZoom int
+
+	// pool runs thumbnail/GIF generation off the UI goroutine. Renderer
+	// calls pool.Request for every visible (and look-ahead) cell each
+	// frame; the pool dedups and bounds concurrency.
+	pool *genqueue.Pool
+
+	// redraw wakes the main loop when a background generator finishes a
+	// job, so the freshly cached file gets drawn without the user having
+	// to nudge a key. Buffered (cap 1) to coalesce bursts.
+	redraw chan struct{}
 }
 
 func nextSortMode(s string) string {
