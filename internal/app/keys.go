@@ -3,6 +3,8 @@ package app
 import (
 	"strings"
 
+	"randomvideo/internal/config"
+	"randomvideo/internal/logger"
 	"randomvideo/internal/term"
 )
 
@@ -258,12 +260,20 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	case "-":
 		if a.gridCols > minGridCols {
 			a.gridCols--
+			a.invalidateGrid()
 		}
 		return false
 	case "=", "+":
 		if a.gridCols < maxGridCols {
 			a.gridCols++
+			a.invalidateGrid()
 		}
+		return false
+	case "[":
+		a.bumpZoom(-1)
+		return false
+	case "]":
+		a.bumpZoom(+1)
 		return false
 	}
 
@@ -272,6 +282,40 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 		return a.handleListNav(e)
 	}
 	return a.handleGridNav(e)
+}
+
+// bumpZoom shifts gridZoom by direction (+1 / -1) along config.GridZoomSteps
+// and persists the new value to AppConfig so the zoom level survives
+// restarts. Invalidates the cached grid so the next render re-emits images
+// at the new size bucket.
+func (a *App) bumpZoom(direction int) {
+	steps := config.GridZoomSteps
+	cur := a.gridZoom
+	idx := -1
+	for i, s := range steps {
+		if s == cur {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		idx = 1 // default position roughly mid-range
+	}
+	idx += direction
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(steps) {
+		idx = len(steps) - 1
+	}
+	if steps[idx] == a.gridZoom {
+		return
+	}
+	a.gridZoom = steps[idx]
+	a.cfg.GridZoom = a.gridZoom
+	config.Save(a.cfg)
+	a.invalidateGrid()
+	logger.Logf("zoom: cell rows -> %d", a.gridZoom)
 }
 
 func (a *App) handleListNav(e term.KeyEvent) bool {

@@ -13,7 +13,6 @@ import (
 	"randomvideo/internal/logger"
 	"randomvideo/internal/scan"
 	"randomvideo/internal/term"
-	"randomvideo/internal/thumb"
 )
 
 // Run starts the TUI rooted at rootPath and blocks until the user quits.
@@ -34,6 +33,16 @@ func Run(rootPath string, cfg config.AppConfig) error {
 	}()
 
 	cols, rows, _ := t.Size()
+
+	// Query the terminal cell pixel size before starting the input pump so
+	// the response bytes don't get consumed by the parser. Fall back to a
+	// conventional 8x16 cell when the terminal stays silent.
+	pxW, pxH, ok := term.QueryCellPixelSize(t.In(), t)
+	if !ok {
+		pxW, pxH = 8, 16
+	}
+	logger.Logf("term: cell pixel size = %dx%d (detected=%v)", pxW, pxH, ok)
+
 	a := &App{
 		cfg:      cfg,
 		rootPath: rootPath,
@@ -43,6 +52,9 @@ func Run(rootPath string, cfg config.AppConfig) error {
 		rows:     rows,
 		mode:     modeSearch,
 		gridCols: defaultGridCols,
+		gridZoom: cfg.GridZoom,
+		cellPxW:  pxW,
+		cellPxH:  pxH,
 		sortMode: sortNameAsc,
 	}
 
@@ -113,12 +125,10 @@ func (a *App) loadCachedFiles() {
 	a.files = a.files[:0]
 	for _, p := range c.Files {
 		mt := c.ModTimes[p]
-		thumbPath := c.Thumbnails[p]
 		a.files = append(a.files, Item{
-			Path:      p,
-			Title:     filepath.Base(p),
-			ModTime:   mt,
-			ThumbPath: thumbPath,
+			Path:    p,
+			Title:   filepath.Base(p),
+			ModTime: mt,
 		})
 	}
 	a.applySort()
@@ -153,8 +163,10 @@ func (a *App) cancelScan() {
 	}
 }
 
-// handleScanResult absorbs one scan.Result and queues async thumbnail
-// generation so the cache populates as the scan runs.
+// handleScanResult absorbs one scan.Result. Thumbnail generation is now
+// scheduled lazily by the renderer via scheduleThumbGen as cells become
+// visible, keyed by the actual bucket needed for the current zoom; that
+// avoids producing thumbs the user never looks at.
 func (a *App) handleScanResult(r scan.Result) {
 	it := Item{
 		Path:    r.Path,
@@ -163,51 +175,34 @@ func (a *App) handleScanResult(r scan.Result) {
 	}
 	a.files = append(a.files, it)
 	a.invalidateGrid()
-
-	go func(p string) {
-		if _, err := thumb.Generate(p, a.cfg); err != nil {
-			logger.Logf("thumb error %s: %v", p, err)
-		}
-	}(r.Path)
 }
 
 // handleScanComplete finalizes a scan: persist to cache and stop the spinner.
 func (a *App) handleScanComplete() {
 	a.loading = false
-
-	for i := range a.files {
-		p := cache.ThumbnailPath(a.files[i].Path)
-		if _, err := os.Stat(p); err == nil {
-			a.files[i].ThumbPath = p
-		}
-	}
-
 	a.persistCache()
 	a.applySort()
 	a.invalidateGrid()
 	logger.Logf("scan done: %d items", len(a.files))
 }
 
-// persistCache writes the current file list back to disk.
+// persistCache writes the current file list back to disk. Thumbnail paths
+// are no longer stored — they are derived from path+bucket at render time
+// (see cache.ThumbnailPath / cache.GifPath).
 func (a *App) persistCache() {
 	paths := make([]string, len(a.files))
-	thumbs := make(map[string]string)
 	mtimes := make(map[string]time.Time)
 	for i, f := range a.files {
 		paths[i] = f.Path
-		if f.ThumbPath != "" {
-			thumbs[f.Path] = f.ThumbPath
-		}
 		if !f.ModTime.IsZero() {
 			mtimes[f.Path] = f.ModTime
 		}
 	}
 	c := &cache.Data{
-		RootPath:   a.rootPath,
-		Files:      paths,
-		Thumbnails: thumbs,
-		ModTimes:   mtimes,
-		LastScan:   time.Now(),
+		RootPath: a.rootPath,
+		Files:    paths,
+		ModTimes: mtimes,
+		LastScan: time.Now(),
 	}
 	if err := cache.Save(c); err != nil {
 		logger.Logf("cache save error: %v", err)

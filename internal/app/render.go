@@ -5,6 +5,7 @@ import (
 	"image"
 	"strings"
 
+	"randomvideo/internal/config"
 	"randomvideo/internal/hd"
 	"randomvideo/internal/term"
 )
@@ -135,6 +136,7 @@ func listFooterHint() string {
 		dimStyle("S") + ":shuffle  " +
 		dimStyle("O") + ":sort  " +
 		dimStyle("H") + ":HD  " +
+		dimStyle("[/]") + ":zoom  " +
 		dimStyle("Del") + ":trash  " +
 		dimStyle("Tab") + ":grid  " +
 		dimStyle("F5") + ":rescan  " +
@@ -207,13 +209,17 @@ func (a *App) renderGridText(b *strings.Builder) {
 
 // renderGridHD draws the grid with inline kitty graphics. Each cell shows a
 // thumbnail above its filename label; cells are sized so the grid fits the
-// current terminal viewport.
+// current terminal viewport, and the thumbnail bucket is picked from the
+// terminal's per-cell pixel size so images stay sharp without wasting cache.
 func (a *App) renderGridHD(b *strings.Builder) {
 	a.writeGridHeader(b)
 
 	const labelRows = 1
 	const gapRows = 1
-	imgRows := 6
+	imgRows := a.gridZoom
+	if imgRows < 1 {
+		imgRows = config.DefaultGridZoom
+	}
 	cellRowH := imgRows + labelRows + gapRows
 
 	rows := (a.rows - 4) / cellRowH
@@ -235,11 +241,13 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	totalRows := (len(a.files) + a.gridCols - 1) / a.gridCols
 	startRow := scrollStart(cursorRow, totalRows, rows)
 
+	bucket := config.PickThumbBucket((cellW - 1) * a.cellPxW)
+
 	// Cheap re-emit guard: only retransmit images when the visible-set
 	// layout changes. Cursor movement inside a stable layout just refreshes
 	// labels, which is essentially free.
-	layoutKey := fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d|%d",
-		a.filesVersion, startRow, rows, a.gridCols, cellW, imgRows, cellRowH, a.cols, len(a.files))
+	layoutKey := fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d|%d|%d",
+		a.filesVersion, startRow, rows, a.gridCols, cellW, imgRows, cellRowH, a.cols, len(a.files), bucket)
 	emitImages := a.gridImageKey != layoutKey
 	if emitImages {
 		b.WriteString(hd.KittyDeleteAll())
@@ -261,8 +269,8 @@ func (a *App) renderGridHD(b *strings.Builder) {
 			cellX := c*cellW + 1
 			cellY := startY + r*cellRowH
 
-			if emitImages && f.ThumbPath != "" {
-				if seq := kittyTileFor(f.ThumbPath, uint32(cellW-1), uint32(imgRows)); seq != "" {
+			if emitImages {
+				if seq := kittyTileFor(f.Path, bucket, uint32(cellW-1), uint32(imgRows), a.cfg); seq != "" {
 					b.WriteString(term.MoveTo(cellY, cellX))
 					b.WriteString(seq)
 				}
@@ -489,6 +497,7 @@ func shortcutTable() [][2]string {
 		{"H", "HD preview of selection"},
 		{"Tab", "Toggle list / grid view"},
 		{"-/=", "Decrease / increase grid columns"},
+		{"[/]", "Zoom out / in (cell row height)"},
 		{"Del", "Move selected file to trash (with confirm)"},
 		{"Shift+Del", "Permanently delete file (with confirm)"},
 		{"F5", "Rescan directory"},

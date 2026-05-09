@@ -18,7 +18,51 @@ const (
 
 	DefaultMaxCPUPercent = 50
 	MaxLastDirs          = 10
+	DefaultGridZoom      = 6
 )
+
+// GridZoomSteps lists the discrete cell-row heights selectable via the
+// zoom shortcut. Values double as kitty cell-row counts and as a coarse
+// driver for the thumbnail bucket size picker.
+var GridZoomSteps = []int{4, 6, 8, 10, 12, 16}
+
+// ThumbBuckets is the discrete set of thumbnail widths produced by the
+// generator. The renderer rounds up to the smallest bucket that fully
+// covers the visible cell pixel width, so cache reuse stays high while
+// images stay sharp.
+var ThumbBuckets = []int{240, 360, 480, 640, 960, 1280}
+
+// PickThumbBucket returns the smallest bucket >= targetPxW. If targetPxW
+// exceeds the largest bucket, the largest is returned.
+func PickThumbBucket(targetPxW int) int {
+	for _, b := range ThumbBuckets {
+		if b >= targetPxW {
+			return b
+		}
+	}
+	return ThumbBuckets[len(ThumbBuckets)-1]
+}
+
+// ClampGridZoom snaps z to the nearest valid GridZoomStep.
+func ClampGridZoom(z int) int {
+	if z <= GridZoomSteps[0] {
+		return GridZoomSteps[0]
+	}
+	for i, s := range GridZoomSteps {
+		if z == s {
+			return s
+		}
+		if z < s {
+			// Round to nearest neighbor.
+			prev := GridZoomSteps[i-1]
+			if s-z < z-prev {
+				return s
+			}
+			return prev
+		}
+	}
+	return GridZoomSteps[len(GridZoomSteps)-1]
+}
 
 var DefaultVideoExtensions = []string{
 	".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm",
@@ -32,6 +76,7 @@ type AppConfig struct {
 	VideoExtensions []string `json:"video_extensions"`
 	ImageExtensions []string `json:"image_extensions"`
 	MaxCPUPercent   int      `json:"max_cpu_percent"`
+	GridZoom        int      `json:"grid_zoom"`
 }
 
 func (c AppConfig) AllExtensions() map[string]bool {
@@ -80,6 +125,7 @@ func defaultConfig() AppConfig {
 		VideoExtensions: DefaultVideoExtensions,
 		ImageExtensions: DefaultImageExtensions,
 		MaxCPUPercent:   DefaultMaxCPUPercent,
+		GridZoom:        DefaultGridZoom,
 	}
 }
 
@@ -107,7 +153,8 @@ func Load() AppConfig {
 	if cfg.MaxCPUPercent <= 0 || cfg.MaxCPUPercent > 100 {
 		cfg.MaxCPUPercent = DefaultMaxCPUPercent
 	}
-	logger.Logf("config: loaded, video=%v image=%v cpu=%d%%", cfg.VideoExtensions, cfg.ImageExtensions, cfg.MaxCPUPercent)
+	cfg.GridZoom = ClampGridZoom(cfg.GridZoom)
+	logger.Logf("config: loaded, video=%v image=%v cpu=%d%% zoom=%d", cfg.VideoExtensions, cfg.ImageExtensions, cfg.MaxCPUPercent, cfg.GridZoom)
 	return cfg
 }
 

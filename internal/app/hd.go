@@ -73,7 +73,7 @@ func (a *App) refreshHDPreview() {
 		return
 	}
 
-	hdPath, err := thumb.GenerateHD(target, a.cfg)
+	hdPath, err := thumb.Generate(target, a.cfg, 1280)
 	if err != nil {
 		hdSt.currentPath = target
 		hdSt.currentImg = nil

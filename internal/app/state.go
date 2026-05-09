@@ -39,10 +39,9 @@ const (
 
 // Item is a single media file the user can navigate to.
 type Item struct {
-	Path      string
-	Title     string
-	ModTime   time.Time
-	ThumbPath string // path to cached preview JPEG, empty if not yet generated
+	Path    string
+	Title   string
+	ModTime time.Time
 }
 
 // App holds all UI state plus references to the active scan / terminal.
@@ -98,6 +97,18 @@ type App struct {
 	// delete, switchDir). Folded into gridImageKey so layout changes that
 	// keep len(files) constant still invalidate the kitty-image cache.
 	filesVersion int
+
+	// cellPxW/cellPxH are the terminal's character cell size in pixels,
+	// queried at startup. Used to translate cell-grid extents into the
+	// pixel target width that drives thumbnail bucket selection. Falls
+	// back to a sensible default if the terminal does not reply.
+	cellPxW int
+	cellPxH int
+
+	// gridZoom is the current zoom step (cell-row height in characters)
+	// used by the grid renderer. User-adjustable via the zoom hotkeys
+	// and persisted into AppConfig.GridZoom.
+	gridZoom int
 }
 
 func nextSortMode(s string) string {
