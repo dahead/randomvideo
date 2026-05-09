@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-
 	"randomvideo/internal/config"
 	"randomvideo/internal/logger"
 )
@@ -97,7 +95,6 @@ func FindConcurrent(ctx context.Context, root, term string, results chan<- Resul
 			}
 		}
 
-		// Throttle: sleep proportional to work time, with a 2ms minimum floor
 		if yieldRatio > 0 {
 			elapsed := time.Since(t0)
 			sleep := time.Duration(float64(elapsed)*yieldRatio) + 2*time.Millisecond
@@ -115,29 +112,12 @@ func FindConcurrent(ctx context.Context, root, term string, results chan<- Resul
 	}()
 }
 
-// Start launches a scan goroutine and returns the first pump Cmd plus the raw
-// channels so the caller can keep draining them across subsequent FileFoundMsgs.
-// The returned cancel func must be invoked before starting another scan.
-func Start(root, term string, cfg config.AppConfig) (tea.Cmd, <-chan Result, <-chan struct{}, context.CancelFunc) {
+// Start launches a scan goroutine and returns the result/done channels plus a
+// cancel func. The caller must invoke cancel before starting another scan.
+func Start(root, term string, cfg config.AppConfig) (<-chan Result, <-chan struct{}, context.CancelFunc) {
 	results := make(chan Result, 500)
 	done := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	go FindConcurrent(ctx, root, term, results, done, cfg)
-	return NextCmd(results, done), results, done, cancel
-}
-
-// NextCmd reads exactly one message from the active scan channels.
-// Called once per FileFoundMsg to keep results flowing without re-launching the scan.
-func NextCmd(results <-chan Result, done <-chan struct{}) tea.Cmd {
-	return func() tea.Msg {
-		select {
-		case f, ok := <-results:
-			if ok {
-				return FileFoundMsg(f)
-			}
-			return DoneMsg{}
-		case <-done:
-			return DoneMsg{}
-		}
-	}
+	return results, done, cancel
 }

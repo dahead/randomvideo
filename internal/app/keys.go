@@ -1,0 +1,337 @@
+package app
+
+import (
+	"strings"
+
+	"randomvideo/internal/term"
+)
+
+// handleKey dispatches a single KeyEvent to the active mode. Returns true if
+// the event should terminate the app.
+func (a *App) handleKey(e term.KeyEvent) bool {
+	if e.Key == "ctrl+c" {
+		return true
+	}
+
+	switch a.mode {
+	case modeHelp:
+		a.mode = a.prevMode
+		return false
+	case modeOverlay:
+		a.mode = a.prevMode
+		return false
+	case modeHDPreview:
+		return a.handleHDPreviewKey(e)
+	case modeConfirmDelete:
+		return a.handleConfirmDeleteKey(e)
+	case modeHistory:
+		return a.handleHistoryKey(e)
+	case modeDirInput:
+		return a.handleDirInputKey(e)
+	case modeSearch:
+		return a.handleSearchKey(e)
+	case modeList, modeGrid:
+		return a.handleBrowseKey(e)
+	}
+	return false
+}
+
+func (a *App) handleSearchKey(e term.KeyEvent) bool {
+	switch e.Key {
+	case "esc":
+		return true
+	case "enter":
+		text := strings.TrimSpace(a.searchInput)
+		a.searchInput = ""
+		a.searchCursorPos = 0
+		a.mode = modeList
+		a.startScan(text)
+		return false
+	case "backspace":
+		if a.searchCursorPos > 0 {
+			r := []rune(a.searchInput)
+			a.searchInput = string(r[:a.searchCursorPos-1]) + string(r[a.searchCursorPos:])
+			a.searchCursorPos--
+		}
+		return false
+	case "left":
+		if a.searchCursorPos > 0 {
+			a.searchCursorPos--
+		}
+		return false
+	case "right":
+		if a.searchCursorPos < len([]rune(a.searchInput)) {
+			a.searchCursorPos++
+		}
+		return false
+	case "/":
+		a.prevMode = a.mode
+		a.mode = modeDirInput
+		a.dirInputValue = ""
+		a.dirInputCursor = 0
+		return false
+	case "f7":
+		a.openHistory()
+		return false
+	}
+	if e.Rune != 0 && e.Rune >= 0x20 {
+		r := []rune(a.searchInput)
+		r = append(r[:a.searchCursorPos], append([]rune{e.Rune}, r[a.searchCursorPos:]...)...)
+		a.searchInput = string(r)
+		a.searchCursorPos++
+	}
+	return false
+}
+
+func (a *App) handleDirInputKey(e term.KeyEvent) bool {
+	switch e.Key {
+	case "esc":
+		a.mode = a.prevMode
+		a.dirInputValue = ""
+		a.dirInputCursor = 0
+		return false
+	case "enter":
+		val := strings.TrimSpace(a.dirInputValue)
+		a.dirInputValue = ""
+		a.dirInputCursor = 0
+		if val == "" {
+			a.mode = a.prevMode
+			return false
+		}
+		a.switchDir(val)
+		return false
+	case "backspace":
+		if a.dirInputCursor > 0 {
+			r := []rune(a.dirInputValue)
+			a.dirInputValue = string(r[:a.dirInputCursor-1]) + string(r[a.dirInputCursor:])
+			a.dirInputCursor--
+		}
+		return false
+	case "left":
+		if a.dirInputCursor > 0 {
+			a.dirInputCursor--
+		}
+		return false
+	case "right":
+		if a.dirInputCursor < len([]rune(a.dirInputValue)) {
+			a.dirInputCursor++
+		}
+		return false
+	}
+	if e.Rune != 0 && e.Rune >= 0x20 {
+		r := []rune(a.dirInputValue)
+		r = append(r[:a.dirInputCursor], append([]rune{e.Rune}, r[a.dirInputCursor:]...)...)
+		a.dirInputValue = string(r)
+		a.dirInputCursor++
+	}
+	return false
+}
+
+func (a *App) handleHistoryKey(e term.KeyEvent) bool {
+	switch e.Key {
+	case "esc", "q":
+		a.mode = a.prevMode
+		return false
+	case "up", "k":
+		if a.historyCursor > 0 {
+			a.historyCursor--
+		}
+		return false
+	case "down", "j":
+		if a.historyCursor < len(a.historyDirs)-1 {
+			a.historyCursor++
+		}
+		return false
+	case "enter":
+		a.chooseHistory()
+		return false
+	}
+	return false
+}
+
+func (a *App) handleConfirmDeleteKey(e term.KeyEvent) bool {
+	switch e.Key {
+	case "y", "Y", "enter":
+		a.performDelete()
+		return false
+	case "n", "N", "esc", "q":
+		a.deleteTarget = ""
+		a.deletePermanent = false
+		a.mode = a.prevMode
+		return false
+	}
+	return false
+}
+
+func (a *App) handleHDPreviewKey(e term.KeyEvent) bool {
+	switch e.Key {
+	case "esc", "q", "h", "H", "enter":
+		a.exitHDPreview()
+		return false
+	case "left":
+		if a.cursor > 0 {
+			a.cursor--
+			a.refreshHDPreview()
+		}
+		return false
+	case "right":
+		if a.cursor < len(a.files)-1 {
+			a.cursor++
+			a.refreshHDPreview()
+		}
+		return false
+	}
+	return false
+}
+
+func (a *App) handleBrowseKey(e term.KeyEvent) bool {
+	// Global cross-mode shortcuts first.
+	switch e.Key {
+	case "?":
+		a.prevMode = a.mode
+		a.mode = modeHelp
+		return false
+	case "i":
+		a.prevMode = a.mode
+		a.mode = modeOverlay
+		return false
+	case "/":
+		a.prevMode = a.mode
+		a.mode = modeDirInput
+		a.dirInputValue = ""
+		a.dirInputCursor = 0
+		return false
+	case "f7":
+		a.openHistory()
+		return false
+	}
+
+	// Browse-only shortcuts.
+	switch e.Key {
+	case "q":
+		return true
+	case "esc":
+		a.cancelScan()
+		a.loading = false
+		a.mode = modeSearch
+		a.searchInput = ""
+		a.searchCursorPos = 0
+		return false
+	case "tab":
+		if a.mode == modeList {
+			a.mode = modeGrid
+		} else {
+			a.mode = modeList
+		}
+		a.adjustListOffset()
+		return false
+	case "enter":
+		a.openSelected()
+		return false
+	case "r", "R":
+		a.openRandom()
+		return false
+	case "s", "S":
+		a.shuffle()
+		return false
+	case "o", "O":
+		a.sortMode = nextSortMode(a.sortMode)
+		a.applySort()
+		return false
+	case "h", "H":
+		a.enterHDPreview()
+		return false
+	case "delete":
+		a.requestDelete(false)
+		return false
+	case "shift+delete":
+		a.requestDelete(true)
+		return false
+	case "f5":
+		a.searchInput = ""
+		a.searchCursorPos = 0
+		a.startScan("")
+		return false
+	case "f6":
+		a.openManager()
+		return false
+	case "-":
+		if a.gridCols > minGridCols {
+			a.gridCols--
+		}
+		return false
+	case "=", "+":
+		if a.gridCols < maxGridCols {
+			a.gridCols++
+		}
+		return false
+	}
+
+	// Navigation keys.
+	if a.mode == modeList {
+		return a.handleListNav(e)
+	}
+	return a.handleGridNav(e)
+}
+
+func (a *App) handleListNav(e term.KeyEvent) bool {
+	switch e.Key {
+	case "up", "k":
+		if a.cursor > 0 {
+			a.cursor--
+			a.adjustListOffset()
+		}
+	case "down", "j":
+		if a.cursor < len(a.files)-1 {
+			a.cursor++
+			a.adjustListOffset()
+		}
+	case "pgup":
+		v := a.listVisibleRows()
+		a.cursor -= v
+		if a.cursor < 0 {
+			a.cursor = 0
+		}
+		a.adjustListOffset()
+	case "pgdn":
+		v := a.listVisibleRows()
+		a.cursor += v
+		if a.cursor >= len(a.files) {
+			a.cursor = len(a.files) - 1
+		}
+		a.adjustListOffset()
+	case "home":
+		a.cursor = 0
+		a.adjustListOffset()
+	case "end":
+		a.cursor = len(a.files) - 1
+		a.adjustListOffset()
+	}
+	return false
+}
+
+func (a *App) handleGridNav(e term.KeyEvent) bool {
+	switch e.Key {
+	case "up", "k":
+		if a.cursor >= a.gridCols {
+			a.cursor -= a.gridCols
+		}
+	case "down", "j":
+		if a.cursor+a.gridCols < len(a.files) {
+			a.cursor += a.gridCols
+		}
+	case "left":
+		if a.cursor > 0 {
+			a.cursor--
+		}
+	case "right", "l":
+		if a.cursor < len(a.files)-1 {
+			a.cursor++
+		}
+	case "home":
+		a.cursor = 0
+	case "end":
+		a.cursor = len(a.files) - 1
+	}
+	return false
+}

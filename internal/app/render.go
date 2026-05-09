@@ -1,0 +1,351 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+
+	"randomvideo/internal/term"
+)
+
+// ANSI styling helpers used across the renderer. Kept inline to avoid an
+// extra abstraction layer; lipgloss is dropped to stay zero-dep beyond the
+// raw terminal byte stream.
+const (
+	styleBold   = "\x1b[1m"
+	styleDim    = "\x1b[2m"
+	styleItalic = "\x1b[3m"
+	styleReset  = term.Reset
+)
+
+func accent(s string) string  { return "\x1b[38;5;170m" + s + styleReset }
+func accentB(s string) string { return styleBold + "\x1b[38;5;170m" + s + styleReset }
+func errStyle(s string) string {
+	return "\x1b[38;5;196m" + s + styleReset
+}
+func dimStyle(s string) string { return styleDim + s + styleReset }
+func bold(s string) string     { return styleBold + s + styleReset }
+
+// render builds the current frame and writes it to the terminal in one shot.
+func (a *App) render() {
+	var b strings.Builder
+	b.WriteString(term.CursorHide)
+	b.WriteString(term.MoveTo(1, 1))
+	b.WriteString(term.ClearScreen)
+
+	switch a.mode {
+	case modeSearch:
+		a.renderSearch(&b)
+	case modeList:
+		a.renderList(&b)
+	case modeGrid:
+		a.renderGrid(&b)
+	case modeHistory:
+		a.renderHistory(&b)
+	case modeDirInput:
+		a.renderDirInput(&b)
+	case modeHelp:
+		a.renderHelp(&b)
+	case modeOverlay:
+		a.renderOverlay(&b)
+	case modeConfirmDelete:
+		a.renderConfirmDelete(&b)
+	case modeHDPreview:
+		a.renderHDPreview(&b)
+	}
+
+	a.t.WriteString(b.String())
+}
+
+// writeLineAt positions the cursor at (row, 1) and writes a single line,
+// padded/truncated to the terminal width.
+func (a *App) writeLineAt(b *strings.Builder, row int, s string) {
+	b.WriteString(term.MoveTo(row, 1))
+	b.WriteString(term.PadRight(s, a.cols))
+}
+
+func (a *App) renderSearch(b *strings.Builder) {
+	a.writeLineAt(b, 1, bold("randomvideo")+"  "+dimStyle(a.rootPath))
+	a.writeLineAt(b, 3, "Search (empty = show all):")
+
+	cursor := strings.Repeat(" ", a.searchCursorPos) + accent("█")
+	a.writeLineAt(b, 4, "  "+a.searchInput)
+	a.writeLineAt(b, 5, "  "+cursor)
+
+	hint := dimStyle("Enter") + ": search   " +
+		dimStyle("/") + ": dir   " +
+		dimStyle("F7") + ": history   " +
+		dimStyle("?") + ": help   " +
+		dimStyle("Esc") + ": quit"
+	a.writeLineAt(b, 7, hint)
+
+	if a.errorMessage != "" {
+		a.writeLineAt(b, 9, errStyle(summarizeError(a.errorMessage)))
+	}
+}
+
+func (a *App) renderList(b *strings.Builder) {
+	header := fmt.Sprintf("%s  %s  sort:%s",
+		bold("List"),
+		fmt.Sprintf("[%d/%d]", a.cursor+1, max(len(a.files), 0)),
+		accent(sortLabel(a.sortMode)),
+	)
+	if a.loading {
+		header += "  " + dimStyle(fmt.Sprintf("scanning %s ...", a.rootPath))
+	}
+	a.writeLineAt(b, 1, header)
+	a.writeLineAt(b, 2, dimStyle(a.rootPath))
+
+	visible := a.listVisibleRows()
+	startRow := 4
+	for i := 0; i < visible; i++ {
+		idx := a.listOffset + i
+		if idx >= len(a.files) {
+			a.writeLineAt(b, startRow+i, "")
+			continue
+		}
+		f := a.files[idx]
+		marker := "  "
+		row := f.Title
+		if idx == a.cursor {
+			marker = accent("> ")
+			row = accentB(f.Title)
+		}
+		modStr := ""
+		if !f.ModTime.IsZero() {
+			modStr = "  " + dimStyle(f.ModTime.Format("2006-01-02 15:04"))
+		}
+		a.writeLineAt(b, startRow+i, marker+row+modStr)
+	}
+
+	a.writeLineAt(b, a.rows-1, listFooterHint())
+	if a.errorMessage != "" {
+		a.writeLineAt(b, a.rows, errStyle(summarizeError(a.errorMessage)))
+	}
+}
+
+func listFooterHint() string {
+	return dimStyle("Enter") + ":open  " +
+		dimStyle("R") + ":random  " +
+		dimStyle("S") + ":shuffle  " +
+		dimStyle("O") + ":sort  " +
+		dimStyle("H") + ":HD  " +
+		dimStyle("Del") + ":trash  " +
+		dimStyle("Tab") + ":grid  " +
+		dimStyle("F5") + ":rescan  " +
+		dimStyle("F6") + ":filemgr  " +
+		dimStyle("F7") + ":history  " +
+		dimStyle("/") + ":dir  " +
+		dimStyle("i") + ":overlay  " +
+		dimStyle("?") + ":help  " +
+		dimStyle("Esc") + ":search"
+}
+
+func (a *App) renderGrid(b *strings.Builder) {
+	header := fmt.Sprintf("%s %dx  [%d/%d]  sort:%s",
+		bold("Grid"), a.gridCols, a.cursor+1, max(len(a.files), 0),
+		accent(sortLabel(a.sortMode)),
+	)
+	if a.loading {
+		header += "  " + dimStyle("scanning ...")
+	}
+	a.writeLineAt(b, 1, header)
+	a.writeLineAt(b, 2, dimStyle(a.rootPath))
+
+	rows := a.gridVisibleRows()
+	cellW := a.cols / a.gridCols
+	if cellW < 6 {
+		cellW = 6
+	}
+
+	cursorRow := a.cursor / a.gridCols
+	totalRows := (len(a.files) + a.gridCols - 1) / a.gridCols
+	startRow := cursorRow - rows/2
+	if startRow < 0 {
+		startRow = 0
+	}
+	if startRow+rows > totalRows {
+		startRow = totalRows - rows
+		if startRow < 0 {
+			startRow = 0
+		}
+	}
+
+	startY := 4
+	for r := 0; r < rows; r++ {
+		rowIdx := startRow + r
+		if rowIdx >= totalRows {
+			a.writeLineAt(b, startY+r*gridRowHeight, "")
+			continue
+		}
+		var line strings.Builder
+		for c := 0; c < a.gridCols; c++ {
+			idx := rowIdx*a.gridCols + c
+			if idx >= len(a.files) {
+				line.WriteString(strings.Repeat(" ", cellW))
+				continue
+			}
+			f := a.files[idx]
+			cell := term.Truncate(f.Title, cellW-2)
+			cell = " " + cell
+			cell = term.PadRight(cell, cellW)
+			if idx == a.cursor {
+				cell = accentB(cell)
+			}
+			line.WriteString(cell)
+		}
+		a.writeLineAt(b, startY+r*gridRowHeight, line.String())
+	}
+
+	a.writeLineAt(b, a.rows-1, listFooterHint())
+	if a.errorMessage != "" {
+		a.writeLineAt(b, a.rows, errStyle(summarizeError(a.errorMessage)))
+	}
+}
+
+func (a *App) renderHistory(b *strings.Builder) {
+	a.writeLineAt(b, 1, bold("Recent directories"))
+	for i, dir := range a.historyDirs {
+		row := "  " + dir
+		if i == a.historyCursor {
+			row = accent("> ") + accentB(dir)
+		}
+		a.writeLineAt(b, 3+i, row)
+	}
+	a.writeLineAt(b, a.rows-1,
+		dimStyle("Enter")+": open   "+
+			dimStyle("Up/Down")+": navigate   "+
+			dimStyle("Esc")+": back",
+	)
+	if a.errorMessage != "" {
+		a.writeLineAt(b, a.rows, errStyle(summarizeError(a.errorMessage)))
+	}
+}
+
+func (a *App) renderDirInput(b *strings.Builder) {
+	a.writeLineAt(b, 1, bold("Open directory"))
+	a.writeLineAt(b, 3, a.dirInputValue)
+	cursor := strings.Repeat(" ", a.dirInputCursor) + accent("█")
+	a.writeLineAt(b, 4, cursor)
+	a.writeLineAt(b, a.rows-1,
+		dimStyle("Enter")+": confirm   "+dimStyle("Esc")+": cancel",
+	)
+}
+
+func (a *App) renderHelp(b *strings.Builder) {
+	a.writeLineAt(b, 1, bold("Keyboard shortcuts"))
+	rows := shortcutTable()
+	for i, r := range rows {
+		a.writeLineAt(b, 3+i, fmt.Sprintf("  %s  %s", accentB(padKey(r[0], 14)), r[1]))
+	}
+	a.writeLineAt(b, a.rows-1, dimStyle("Press any key to close."))
+}
+
+func (a *App) renderOverlay(b *strings.Builder) {
+	switch a.prevMode {
+	case modeGrid:
+		a.renderGrid(b)
+	default:
+		a.renderList(b)
+	}
+
+	rows := shortcutTable()
+	cardW := 0
+	for _, r := range rows {
+		w := len(r[0]) + 2 + len(r[1]) + 4
+		if w > cardW {
+			cardW = w
+		}
+	}
+	if cardW > a.cols-4 {
+		cardW = a.cols - 4
+	}
+	cardH := len(rows) + 4
+
+	startY := (a.rows - cardH) / 2
+	if startY < 1 {
+		startY = 1
+	}
+	startX := (a.cols - cardW) / 2
+	if startX < 1 {
+		startX = 1
+	}
+
+	border := accent(strings.Repeat("─", cardW-2))
+	b.WriteString(term.MoveTo(startY, startX))
+	b.WriteString(accent("┌") + border + accent("┐"))
+	b.WriteString(term.MoveTo(startY+1, startX))
+	b.WriteString(accent("│") + " " + bold("Shortcuts") + strings.Repeat(" ", cardW-3-len("Shortcuts")) + accent("│"))
+	for i, r := range rows {
+		b.WriteString(term.MoveTo(startY+2+i, startX))
+		line := fmt.Sprintf(" %s %s", accentB(padKey(r[0], 13)), r[1])
+		line = term.PadRight(line, cardW-2)
+		b.WriteString(accent("│") + line + accent("│"))
+	}
+	b.WriteString(term.MoveTo(startY+cardH-2, startX))
+	b.WriteString(accent("│") + term.PadRight(" "+dimStyle("any key to close"), cardW-2) + accent("│"))
+	b.WriteString(term.MoveTo(startY+cardH-1, startX))
+	b.WriteString(accent("└") + border + accent("┘"))
+}
+
+func (a *App) renderConfirmDelete(b *strings.Builder) {
+	if a.deletePermanent {
+		a.writeLineAt(b, 2, errStyle(bold("Permanently delete this file?")))
+	} else {
+		a.writeLineAt(b, 2, bold("Move this file to trash?"))
+	}
+	a.writeLineAt(b, 4, "  "+a.deleteTarget)
+	if a.deletePermanent {
+		a.writeLineAt(b, 6, errStyle("This cannot be undone."))
+	}
+	a.writeLineAt(b, 8,
+		accentB("Y")+"/"+accentB("Enter")+": confirm   "+
+			accentB("N")+"/"+accentB("Esc")+": cancel",
+	)
+}
+
+func (a *App) renderHDPreview(b *strings.Builder) {
+	// Stage 1: HD preview not yet implemented. Show a clear placeholder so
+	// the menu wiring is testable; stage 2 replaces this with rasterm.
+	a.writeLineAt(b, 1, bold("HD preview"))
+	if a.cursor >= 0 && a.cursor < len(a.files) {
+		a.writeLineAt(b, 3, "  "+a.files[a.cursor].Path)
+	}
+	if a.hdError != "" {
+		a.writeLineAt(b, 5, errStyle(a.hdError))
+	} else {
+		a.writeLineAt(b, 5, dimStyle("HD rendering arrives in stage 2."))
+	}
+	a.writeLineAt(b, a.rows-1,
+		dimStyle("Esc/H/Enter")+": close   "+
+			dimStyle("Left/Right")+": prev/next",
+	)
+}
+
+func padKey(s string, n int) string {
+	if len(s) >= n {
+		return s
+	}
+	return s + strings.Repeat(" ", n-len(s))
+}
+
+func shortcutTable() [][2]string {
+	return [][2]string{
+		{"Enter", "Open selected file"},
+		{"R", "Open a random file"},
+		{"S", "Shuffle file list"},
+		{"O", "Cycle sort: name/modified asc/desc"},
+		{"H", "HD preview of selection"},
+		{"Tab", "Toggle list / grid view"},
+		{"-/=", "Decrease / increase grid columns"},
+		{"Del", "Move selected file to trash (with confirm)"},
+		{"Shift+Del", "Permanently delete file (with confirm)"},
+		{"F5", "Rescan directory"},
+		{"F6", "Open file manager at selection"},
+		{"F7", "Show directory history"},
+		{"/", "Open a different directory"},
+		{"i", "Toggle this overlay"},
+		{"?", "Full help screen"},
+		{"Esc", "Back to search / close mode"},
+		{"Ctrl+C", "Quit"},
+	}
+}
