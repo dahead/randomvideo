@@ -29,6 +29,10 @@ func bold(s string) string     { return styleBold + s + styleReset }
 
 // render builds the current frame and writes it to the terminal in one shot.
 func (a *App) render() {
+	if a.mode != modeGrid {
+		a.gridImageKey = ""
+	}
+
 	var b strings.Builder
 	b.WriteString(term.CursorHide)
 	b.WriteString(term.MoveTo(1, 1))
@@ -143,17 +147,23 @@ func listFooterHint() string {
 }
 
 func (a *App) renderGrid(b *strings.Builder) {
-	header := fmt.Sprintf("%s %dx  [%d/%d]  sort:%s",
-		bold("Grid"), a.gridCols, a.cursor+1, max(len(a.files), 0),
-		accent(sortLabel(a.sortMode)),
-	)
-	if a.loading {
-		header += "  " + dimStyle("scanning ...")
+	if a.inlineHDEnabled() {
+		a.renderGridHD(b)
+		return
 	}
-	a.writeLineAt(b, 1, header)
-	a.writeLineAt(b, 2, dimStyle(a.rootPath))
+	a.renderGridText(b)
+}
 
-	rows := a.gridVisibleRows()
+// renderGridText draws the grid as filename tiles (no images). Used when the
+// terminal does not support kitty graphics.
+func (a *App) renderGridText(b *strings.Builder) {
+	a.writeGridHeader(b)
+
+	const rowH = 2
+	rows := (a.rows - 4) / rowH
+	if rows < 1 {
+		rows = 1
+	}
 	cellW := a.cols / a.gridCols
 	if cellW < 6 {
 		cellW = 6
@@ -161,22 +171,13 @@ func (a *App) renderGrid(b *strings.Builder) {
 
 	cursorRow := a.cursor / a.gridCols
 	totalRows := (len(a.files) + a.gridCols - 1) / a.gridCols
-	startRow := cursorRow - rows/2
-	if startRow < 0 {
-		startRow = 0
-	}
-	if startRow+rows > totalRows {
-		startRow = totalRows - rows
-		if startRow < 0 {
-			startRow = 0
-		}
-	}
+	startRow := scrollStart(cursorRow, totalRows, rows)
 
 	startY := 4
 	for r := 0; r < rows; r++ {
 		rowIdx := startRow + r
 		if rowIdx >= totalRows {
-			a.writeLineAt(b, startY+r*gridRowHeight, "")
+			a.writeLineAt(b, startY+r*rowH, "")
 			continue
 		}
 		var line strings.Builder
@@ -195,13 +196,124 @@ func (a *App) renderGrid(b *strings.Builder) {
 			}
 			line.WriteString(cell)
 		}
-		a.writeLineAt(b, startY+r*gridRowHeight, line.String())
+		a.writeLineAt(b, startY+r*rowH, line.String())
 	}
 
 	a.writeLineAt(b, a.rows-1, listFooterHint())
 	if a.errorMessage != "" {
 		a.writeLineAt(b, a.rows, errStyle(summarizeError(a.errorMessage)))
 	}
+}
+
+// renderGridHD draws the grid with inline kitty graphics. Each cell shows a
+// thumbnail above its filename label; cells are sized so the grid fits the
+// current terminal viewport.
+func (a *App) renderGridHD(b *strings.Builder) {
+	a.writeGridHeader(b)
+
+	const labelRows = 1
+	const gapRows = 1
+	imgRows := 6
+	cellRowH := imgRows + labelRows + gapRows
+
+	rows := (a.rows - 4) / cellRowH
+	if rows < 1 {
+		rows = 1
+		imgRows = a.rows - 4 - labelRows - gapRows
+		if imgRows < 1 {
+			imgRows = 1
+		}
+		cellRowH = imgRows + labelRows + gapRows
+	}
+
+	cellW := a.cols / a.gridCols
+	if cellW < 6 {
+		cellW = 6
+	}
+
+	cursorRow := a.cursor / a.gridCols
+	totalRows := (len(a.files) + a.gridCols - 1) / a.gridCols
+	startRow := scrollStart(cursorRow, totalRows, rows)
+
+	// Cheap re-emit guard: only retransmit images when the visible-set
+	// layout changes. Cursor movement inside a stable layout just refreshes
+	// labels, which is essentially free.
+	layoutKey := fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d|%d",
+		a.filesVersion, startRow, rows, a.gridCols, cellW, imgRows, cellRowH, a.cols, len(a.files))
+	emitImages := a.gridImageKey != layoutKey
+	if emitImages {
+		b.WriteString(hd.KittyDeleteAll())
+		a.gridImageKey = layoutKey
+	}
+
+	startY := 4
+	for r := 0; r < rows; r++ {
+		rowIdx := startRow + r
+		if rowIdx >= totalRows {
+			break
+		}
+		for c := 0; c < a.gridCols; c++ {
+			idx := rowIdx*a.gridCols + c
+			if idx >= len(a.files) {
+				break
+			}
+			f := a.files[idx]
+			cellX := c*cellW + 1
+			cellY := startY + r*cellRowH
+
+			if emitImages && f.ThumbPath != "" {
+				if seq := kittyTileFor(f.ThumbPath, uint32(cellW-1), uint32(imgRows)); seq != "" {
+					b.WriteString(term.MoveTo(cellY, cellX))
+					b.WriteString(seq)
+				}
+			}
+
+			label := term.Truncate(f.Title, cellW-2)
+			label = " " + label
+			label = term.PadRight(label, cellW)
+			if idx == a.cursor {
+				label = accentB(label)
+			}
+			b.WriteString(term.MoveTo(cellY+imgRows, cellX))
+			b.WriteString(label)
+		}
+	}
+
+	a.writeLineAt(b, a.rows-1, listFooterHint())
+	if a.errorMessage != "" {
+		a.writeLineAt(b, a.rows, errStyle(summarizeError(a.errorMessage)))
+	}
+}
+
+func (a *App) writeGridHeader(b *strings.Builder) {
+	header := fmt.Sprintf("%s %dx  [%d/%d]  sort:%s",
+		bold("Grid"), a.gridCols, a.cursor+1, max(len(a.files), 0),
+		accent(sortLabel(a.sortMode)),
+	)
+	if a.inlineHDEnabled() {
+		header += "  " + dimStyle("kitty inline")
+	}
+	if a.loading {
+		header += "  " + dimStyle("scanning ...")
+	}
+	a.writeLineAt(b, 1, header)
+	a.writeLineAt(b, 2, dimStyle(a.rootPath))
+}
+
+// scrollStart returns the topmost visible grid row so that cursorRow is
+// roughly centered, with bounds clamped to [0, totalRows-visible].
+func scrollStart(cursorRow, totalRows, visible int) int {
+	start := cursorRow - visible/2
+	if start < 0 {
+		start = 0
+	}
+	if start+visible > totalRows {
+		start = totalRows - visible
+		if start < 0 {
+			start = 0
+		}
+	}
+	return start
 }
 
 func (a *App) renderHistory(b *strings.Builder) {

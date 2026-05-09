@@ -8,12 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color/palette"
 	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
-	"image/color/palette"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/BourgeoisBear/rasterm"
 )
@@ -110,6 +111,25 @@ func Render(out io.Writer, img image.Image, p Protocol, cellCols, cellRows uint3
 func KittyDeleteAll() string {
 	return "\x1b_Ga=d\x1b\\"
 }
+
+// EncodeKitty renders img as a kitty graphics escape string sized to fit the
+// given cell box. Caller is responsible for cursor positioning.
+func EncodeKitty(img image.Image, cellCols, cellRows uint32) (string, error) {
+	var sb strBuilder
+	if err := rasterm.KittyWriteImage(&sb, img, rasterm.KittyImgOpts{
+		DstCols: cellCols,
+		DstRows: cellRows,
+	}); err != nil {
+		return "", err
+	}
+	return sb.s.String(), nil
+}
+
+// strBuilder is a small io.Writer adapter so the rasterm functions can write
+// into a strings.Builder.
+type strBuilder struct{ s strings.Builder }
+
+func (b *strBuilder) Write(p []byte) (int, error) { return b.s.Write(p) }
 
 // toPaletted reduces img to a 256-color paletted image suitable for the
 // sixel encoder. Uses the standard-library Plan9 palette with Floyd-Steinberg

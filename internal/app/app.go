@@ -96,6 +96,13 @@ func (a *App) handleEvent(ev term.Event) bool {
 	return false
 }
 
+// invalidateGrid notifies the renderer that a.files (or its order) has
+// changed so that any cached kitty image layout is rebuilt on the next frame.
+func (a *App) invalidateGrid() {
+	a.filesVersion++
+	a.gridImageKey = ""
+}
+
 // loadCachedFiles populates a.files from the on-disk scan cache for rootPath.
 func (a *App) loadCachedFiles() {
 	c, err := cache.Load(a.rootPath)
@@ -115,6 +122,7 @@ func (a *App) loadCachedFiles() {
 		})
 	}
 	a.applySort()
+	a.invalidateGrid()
 	logger.Logf("loadCachedFiles: %d items", len(a.files))
 }
 
@@ -154,6 +162,7 @@ func (a *App) handleScanResult(r scan.Result) {
 		ModTime: r.ModTime,
 	}
 	a.files = append(a.files, it)
+	a.invalidateGrid()
 
 	go func(p string) {
 		if _, err := thumb.Generate(p, a.cfg); err != nil {
@@ -175,6 +184,7 @@ func (a *App) handleScanComplete() {
 
 	a.persistCache()
 	a.applySort()
+	a.invalidateGrid()
 	logger.Logf("scan done: %d items", len(a.files))
 }
 

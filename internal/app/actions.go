@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -34,6 +33,7 @@ func (a *App) applySort() {
 	})
 	a.clampCursor()
 	a.adjustListOffset()
+	a.invalidateGrid()
 }
 
 // shuffle randomizes the file order in place.
@@ -43,6 +43,7 @@ func (a *App) shuffle() {
 	})
 	a.clampCursor()
 	a.adjustListOffset()
+	a.invalidateGrid()
 }
 
 // openSelected launches the OS default handler for the focused file.
@@ -90,6 +91,7 @@ func (a *App) removeFileAt(idx int) {
 	a.files = append(a.files[:idx], a.files[idx+1:]...)
 	a.clampCursor()
 	a.adjustListOffset()
+	a.invalidateGrid()
 }
 
 // performDelete executes the pending delete action against deleteTarget.
@@ -227,15 +229,6 @@ func (a *App) listVisibleRows() int {
 	return v
 }
 
-// gridVisibleRows returns how many grid rows fit; each row is gridRowHeight.
-func (a *App) gridVisibleRows() int {
-	v := (a.rows - 4) / gridRowHeight
-	if v < 1 {
-		v = 1
-	}
-	return v
-}
-
 // summarizeError makes the error message single-line for safe rendering.
 func summarizeError(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\n", " "), "\r", " ")
@@ -252,12 +245,3 @@ func shorten(p string, n int) string {
 	return ".." + p[len(p)-(n-2):]
 }
 
-// debugCounters is a hook for ad-hoc instrumentation; unused in production.
-func (a *App) debugCounters() string {
-	return fmt.Sprintf("files=%d cursor=%d offset=%d", len(a.files), a.cursor, a.listOffset)
-}
-
-// gridRowHeight is the number of terminal rows each grid row occupies. With
-// no thumbnails it's just the title row + spacing; HD mode in stage 2 will
-// inflate this dynamically based on chosen image cell size.
-const gridRowHeight = 2

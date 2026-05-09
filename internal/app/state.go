@@ -87,6 +87,17 @@ type App struct {
 	// shown in HD preview mode. Empty until first attempt.
 	hdProtocol string
 	hdError    string
+
+	// gridImageKey identifies the layout snapshot that's currently painted
+	// in kitty graphics. When a render() call produces the same key, image
+	// re-emission is skipped — only the label row is rewritten so cursor
+	// movement stays cheap.
+	gridImageKey string
+
+	// filesVersion bumps every time a.files mutates (scan, sort, shuffle,
+	// delete, switchDir). Folded into gridImageKey so layout changes that
+	// keep len(files) constant still invalidate the kitty-image cache.
+	filesVersion int
 }
 
 func nextSortMode(s string) string {
