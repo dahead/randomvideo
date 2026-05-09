@@ -17,6 +17,10 @@ import (
 )
 
 // Run starts the TUI rooted at rootPath and blocks until the user quits.
+//
+// When rootPath is empty, the app boots into the path picker: history popup
+// when prior directories exist, otherwise the path-input modal. Passing a
+// rootPath skips straight to the filter prompt for that directory.
 func Run(rootPath string, cfg config.AppConfig) error {
 	t, err := term.Init(os.Stdin, os.Stdout)
 	if err != nil {
@@ -52,7 +56,6 @@ func Run(rootPath string, cfg config.AppConfig) error {
 		redraw:   make(chan struct{}, 1),
 		cols:     cols,
 		rows:     rows,
-		mode:     modeSearch,
 		gridCols: defaultGridCols,
 		gridZoom: cfg.GridZoom,
 		cellPxW:  pxW,
@@ -63,7 +66,18 @@ func Run(rootPath string, cfg config.AppConfig) error {
 
 	go term.Pump(t.In(), int(t.In().Fd()), a.events)
 
-	a.loadCachedFiles()
+	if rootPath != "" {
+		a.loadCachedFiles()
+		a.mode = modeSearch
+	} else if dirs := config.LoadLastDirs(); len(dirs) > 0 {
+		a.historyDirs = dirs
+		a.historyCursor = 0
+		a.mode = modeHistory
+		a.initialPicker = true
+	} else {
+		a.mode = modeDirInput
+		a.initialPicker = true
+	}
 	a.render()
 
 	return a.loop()

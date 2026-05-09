@@ -77,6 +77,7 @@ type AppConfig struct {
 	ImageExtensions []string `json:"image_extensions"`
 	MaxCPUPercent   int      `json:"max_cpu_percent"`
 	GridZoom        int      `json:"grid_zoom"`
+	MaxLastDirs     int      `json:"max_last_dirs"`
 }
 
 func (c AppConfig) AllExtensions() map[string]bool {
@@ -126,7 +127,20 @@ func defaultConfig() AppConfig {
 		ImageExtensions: DefaultImageExtensions,
 		MaxCPUPercent:   DefaultMaxCPUPercent,
 		GridZoom:        DefaultGridZoom,
+		MaxLastDirs:     MaxLastDirs,
 	}
+}
+
+// ClampMaxLastDirs returns n bounded to a sane range; falls back to the
+// default when the input is non-positive or absurdly large.
+func ClampMaxLastDirs(n int) int {
+	if n <= 0 {
+		return MaxLastDirs
+	}
+	if n > 100 {
+		return 100
+	}
+	return n
 }
 
 // Load reads ~/.rv_cache/config.json. On any failure (missing, invalid),
@@ -154,7 +168,9 @@ func Load() AppConfig {
 		cfg.MaxCPUPercent = DefaultMaxCPUPercent
 	}
 	cfg.GridZoom = ClampGridZoom(cfg.GridZoom)
-	logger.Logf("config: loaded, video=%v image=%v cpu=%d%% zoom=%d", cfg.VideoExtensions, cfg.ImageExtensions, cfg.MaxCPUPercent, cfg.GridZoom)
+	cfg.MaxLastDirs = ClampMaxLastDirs(cfg.MaxLastDirs)
+	SetMaxLastDirsLimit(cfg.MaxLastDirs)
+	logger.Logf("config: loaded, video=%v image=%v cpu=%d%% zoom=%d lastdirs=%d", cfg.VideoExtensions, cfg.ImageExtensions, cfg.MaxCPUPercent, cfg.GridZoom, cfg.MaxLastDirs)
 	return cfg
 }
 

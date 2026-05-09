@@ -4,7 +4,29 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 )
+
+// maxLastDirsLimit is the runtime-configurable cap on the recent-directories
+// list. Held as an int32 so updates from config.Load are race-free without a
+// mutex. Defaults to MaxLastDirs (10) until SetMaxLastDirsLimit is called.
+var maxLastDirsLimit atomic.Int32
+
+// SetMaxLastDirsLimit overrides the in-memory cap on the recent-directories
+// list. Called by config.Load after parsing the user's config.
+func SetMaxLastDirsLimit(n int) {
+	if n <= 0 {
+		n = MaxLastDirs
+	}
+	maxLastDirsLimit.Store(int32(n))
+}
+
+func effectiveMaxLastDirs() int {
+	if v := maxLastDirsLimit.Load(); v > 0 {
+		return int(v)
+	}
+	return MaxLastDirs
+}
 
 func LoadLastDirs() []string {
 	data, err := os.ReadFile(LastDirsPath())
@@ -38,8 +60,8 @@ func AddLastDir(dir string) {
 		}
 	}
 	filtered = append([]string{abs}, filtered...)
-	if len(filtered) > MaxLastDirs {
-		filtered = filtered[:MaxLastDirs]
+	if limit := effectiveMaxLastDirs(); len(filtered) > limit {
+		filtered = filtered[:limit]
 	}
 	SaveLastDirs(filtered)
 }

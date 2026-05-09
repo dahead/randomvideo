@@ -12,24 +12,21 @@ import (
 
 func main() {
 	logger.Init(config.LogPath())
-
-	rootPath := "."
-	for _, arg := range os.Args[1:] {
-		rootPath = arg
-	}
-
-	if _, err := os.Stat(rootPath); os.IsNotExist(err) {
-		fmt.Fprintf(os.Stderr, "Error: path does not exist: %s\n", rootPath)
-		os.Exit(1)
-	}
-	abs, err := filepath.Abs(rootPath)
-	if err == nil {
-		rootPath = abs
-	}
-
 	cfg := config.Load()
-	config.AddLastDir(rootPath)
-	logger.Logf("main: rootPath=%s", rootPath)
+
+	var rootPath string
+	if len(os.Args) > 1 {
+		rootPath = os.Args[1]
+		if _, err := os.Stat(rootPath); os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "Error: path does not exist: %s\n", rootPath)
+			os.Exit(1)
+		}
+		if abs, err := filepath.Abs(rootPath); err == nil {
+			rootPath = abs
+		}
+		config.AddLastDir(rootPath)
+	}
+	logger.Logf("main: rootPath=%q (from-arg=%v)", rootPath, rootPath != "")
 
 	if err := app.Run(rootPath, cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)

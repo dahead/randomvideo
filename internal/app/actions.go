@@ -139,6 +139,10 @@ func (a *App) switchDir(dir string) {
 	abs, _ := filepath.Abs(dir)
 	if _, err := os.Stat(abs); err != nil {
 		a.reportError("path not found: %s", abs)
+		if a.initialPicker {
+			a.mode = modeDirInput
+			return
+		}
 		a.mode = a.prevMode
 		return
 	}
@@ -151,7 +155,10 @@ func (a *App) switchDir(dir string) {
 	a.loading = false
 	a.searchInput = ""
 	a.searchCursorPos = 0
+	a.prevMode = 0
+	a.initialPicker = false
 	a.mode = modeSearch
+	config.AddLastDir(abs)
 	a.loadCachedFiles()
 	logger.Logf("switchDir: %s", abs)
 }

@@ -362,22 +362,38 @@ func scrollStart(cursorRow, totalRows, visible int) int {
 }
 
 func (a *App) renderHistory(b *strings.Builder) {
-	a.writeLineAt(b, 1, bold("Recent directories"))
-	for i, dir := range a.historyDirs {
-		row := "  " + dir
-		if i == a.historyCursor {
-			row = accent("> ") + accentB(dir)
+	switch a.prevMode {
+	case modeList:
+		a.renderList(b)
+	case modeGrid:
+		a.renderGrid(b)
+	default:
+		a.renderBackdrop(b)
+	}
+
+	hint := dimStyle("Enter") + " open   " +
+		dimStyle("Up/Down") + " navigate   " +
+		dimStyle("/") + " new path   " +
+		dimStyle("Esc") + " back"
+
+	inner := a.cardInnerWidth()
+	lines := make([]string, 0, len(a.historyDirs)+2)
+	if len(a.historyDirs) == 0 {
+		lines = append(lines, dimStyle("No directories yet."))
+	} else {
+		lines = append(lines, dimStyle("Pick a directory:"))
+		for i, dir := range a.historyDirs {
+			row := "  " + shorten(dir, inner-3)
+			if i == a.historyCursor {
+				row = accent("> ") + accentB(shorten(dir, inner-3))
+			}
+			lines = append(lines, row)
 		}
-		a.writeLineAt(b, 3+i, row)
 	}
-	a.writeLineAt(b, a.rows-1,
-		dimStyle("Enter")+": open   "+
-			dimStyle("Up/Down")+": navigate   "+
-			dimStyle("Esc")+": back",
-	)
 	if a.errorMessage != "" {
-		a.writeLineAt(b, a.rows, errStyle(summarizeError(a.errorMessage)))
+		lines = append(lines, errStyle(summarizeError(a.errorMessage)))
 	}
+	a.drawCenteredCard(b, "Recent directories", lines, hint, inner)
 }
 
 func (a *App) renderDirInput(b *strings.Builder) {

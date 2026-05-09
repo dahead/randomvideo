@@ -71,6 +71,12 @@ type App struct {
 	historyDirs   []string
 	historyCursor int
 
+	// initialPicker is true while the app is showing the very first path
+	// picker (history or dir-input) on startup, before any directory has
+	// been chosen. Esc in this state quits the app instead of looping
+	// back to a non-existent previous mode.
+	initialPicker bool
+
 	sortMode string
 
 	deleteTarget    string

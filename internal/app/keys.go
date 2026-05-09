@@ -41,12 +41,18 @@ func (a *App) handleKey(e term.KeyEvent) bool {
 func (a *App) handleSearchKey(e term.KeyEvent) bool {
 	switch e.Key {
 	case "esc":
+		if a.prevMode == modeList || a.prevMode == modeGrid {
+			a.mode = a.prevMode
+			a.searchInput = ""
+			a.searchCursorPos = 0
+			return false
+		}
 		return true
 	case "enter":
 		text := strings.TrimSpace(a.searchInput)
 		a.searchInput = ""
 		a.searchCursorPos = 0
-		a.mode = modeList
+		a.mode = modeGrid
 		a.startScan(text)
 		return false
 	case "backspace":
@@ -88,15 +94,33 @@ func (a *App) handleSearchKey(e term.KeyEvent) bool {
 func (a *App) handleDirInputKey(e term.KeyEvent) bool {
 	switch e.Key {
 	case "esc":
-		a.mode = a.prevMode
 		a.dirInputValue = ""
 		a.dirInputCursor = 0
+		if a.initialPicker {
+			return true
+		}
+		a.mode = a.prevMode
+		return false
+	case "f7":
+		dirs := config.LoadLastDirs()
+		if len(dirs) == 0 {
+			a.reportError("no history yet")
+			return false
+		}
+		a.dirInputValue = ""
+		a.dirInputCursor = 0
+		a.historyDirs = dirs
+		a.historyCursor = 0
+		a.mode = modeHistory
 		return false
 	case "enter":
 		val := strings.TrimSpace(a.dirInputValue)
 		a.dirInputValue = ""
 		a.dirInputCursor = 0
 		if val == "" {
+			if a.initialPicker {
+				return false
+			}
 			a.mode = a.prevMode
 			return false
 		}
@@ -132,7 +156,18 @@ func (a *App) handleDirInputKey(e term.KeyEvent) bool {
 func (a *App) handleHistoryKey(e term.KeyEvent) bool {
 	switch e.Key {
 	case "esc", "q":
+		if a.initialPicker {
+			a.mode = modeDirInput
+			a.dirInputValue = ""
+			a.dirInputCursor = 0
+			return false
+		}
 		a.mode = a.prevMode
+		return false
+	case "/":
+		a.mode = modeDirInput
+		a.dirInputValue = ""
+		a.dirInputCursor = 0
 		return false
 	case "up", "k":
 		if a.historyCursor > 0 {
@@ -215,6 +250,7 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	case "esc":
 		a.cancelScan()
 		a.loading = false
+		a.prevMode = a.mode
 		a.mode = modeSearch
 		a.searchInput = ""
 		a.searchCursorPos = 0
