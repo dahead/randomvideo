@@ -2,8 +2,10 @@ package app
 
 import (
 	"fmt"
+	"image"
 	"strings"
 
+	"randomvideo/internal/hd"
 	"randomvideo/internal/term"
 )
 
@@ -304,21 +306,59 @@ func (a *App) renderConfirmDelete(b *strings.Builder) {
 }
 
 func (a *App) renderHDPreview(b *strings.Builder) {
-	// Stage 1: HD preview not yet implemented. Show a clear placeholder so
-	// the menu wiring is testable; stage 2 replaces this with rasterm.
-	a.writeLineAt(b, 1, bold("HD preview"))
+	// Drop any prior kitty image from the canvas; sixel/iTerm don't need
+	// this since their pixels live in or scroll with the cell buffer.
+	if a.hdProtocol == hd.ProtoKitty.String() {
+		b.WriteString(hd.KittyDeleteAll())
+	}
+	title := bold("HD preview") + dimStyle("  ["+a.hdProtocol+"]")
+	a.writeLineAt(b, 1, title)
 	if a.cursor >= 0 && a.cursor < len(a.files) {
-		a.writeLineAt(b, 3, "  "+a.files[a.cursor].Path)
+		a.writeLineAt(b, 2, dimStyle(fmt.Sprintf("[%d/%d] ", a.cursor+1, len(a.files)))+a.files[a.cursor].Title)
 	}
+
 	if a.hdError != "" {
-		a.writeLineAt(b, 5, errStyle(a.hdError))
-	} else {
-		a.writeLineAt(b, 5, dimStyle("HD rendering arrives in stage 2."))
+		a.writeLineAt(b, 4, errStyle(a.hdError))
+		a.writeLineAt(b, 6, dimStyle("Open this directory in kitty, ghostty, wezterm, foot,"))
+		a.writeLineAt(b, 7, dimStyle("Konsole 25.04+, or any terminal with sixel support."))
+		a.writeLineAt(b, a.rows-1, dimStyle("Esc/H/Enter")+": close")
+		return
 	}
+
+	img, err := a.hdImage()
+	if err != nil {
+		a.writeLineAt(b, 4, errStyle("preview failed: "+err.Error()))
+		a.writeLineAt(b, a.rows-1, dimStyle("Esc/H/Enter")+": close   "+dimStyle("Left/Right")+": prev/next")
+		return
+	}
+	if img == nil {
+		a.writeLineAt(b, 4, dimStyle("preparing preview ..."))
+		a.writeLineAt(b, a.rows-1, dimStyle("Esc/H/Enter")+": close   "+dimStyle("Left/Right")+": prev/next")
+		return
+	}
+
+	// Reserve top 3 rows for status, bottom 1 row for hint.
+	imgTopRow := 4
+	imgRows := uint32(a.rows - imgTopRow - 1)
+	imgCols := uint32(a.cols)
+
+	// Move to image position and emit image escape sequence.
+	b.WriteString(term.MoveTo(imgTopRow, 1))
+	if err := a.emitImage(b, img, imgCols, imgRows); err != nil {
+		a.writeLineAt(b, 4, errStyle("emit failed: "+err.Error()))
+	}
+
 	a.writeLineAt(b, a.rows-1,
 		dimStyle("Esc/H/Enter")+": close   "+
 			dimStyle("Left/Right")+": prev/next",
 	)
+}
+
+// emitImage writes the inline-image escape sequence into b using the
+// detected protocol. cellCols/cellRows constrain only kitty placements.
+func (a *App) emitImage(b *strings.Builder, img image.Image, cellCols, cellRows uint32) error {
+	proto, _ := a.detectProtocol()
+	return hd.Render(b, img, proto, cellCols, cellRows)
 }
 
 func padKey(s string, n int) string {
