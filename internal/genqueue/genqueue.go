@@ -26,6 +26,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"randomvideo/internal/cache"
 	"randomvideo/internal/config"
@@ -90,6 +91,66 @@ type Pool struct {
 
 	animMu  sync.Mutex
 	animLRU *lruCache
+
+	// Live counters for the UI activity indicators.
+	ffmpegRunning atomic.Int32
+	encodeRunning atomic.Int32
+	ffmpegDone    atomic.Int64
+	encodeDone    atomic.Int64
+	ffmpegFailed  atomic.Int64
+	encodeFailed  atomic.Int64
+
+	// Last job snapshot — what a worker started most recently. Read by
+	// the renderer once per frame for the "creating thumbnail/gif/…"
+	// activity strip.
+	lastMu  sync.Mutex
+	lastJob LastJob
+}
+
+// LastJob captures the most recently started worker job, used by the
+// renderer to show "what is the pool doing right now" without polling
+// individual workers.
+type LastJob struct {
+	Kind    string // "thumb", "gif", "tile", "anim"
+	Path    string
+	Started time.Time
+}
+
+// Stats is a renderer-friendly snapshot of pool counters.
+type Stats struct {
+	FFRunning    int32
+	FFDone       int64
+	FFFailed     int64
+	EncRunning   int32
+	EncDone      int64
+	EncFailed    int64
+	InflightTot  int64
+}
+
+// Stats returns a snapshot of all live counters.
+func (p *Pool) Stats() Stats {
+	return Stats{
+		FFRunning:   p.ffmpegRunning.Load(),
+		FFDone:      p.ffmpegDone.Load(),
+		FFFailed:    p.ffmpegFailed.Load(),
+		EncRunning:  p.encodeRunning.Load(),
+		EncDone:     p.encodeDone.Load(),
+		EncFailed:   p.encodeFailed.Load(),
+		InflightTot: p.inflightCount.Load(),
+	}
+}
+
+// LastJob returns a copy of the most recent worker job description.
+func (p *Pool) LastJob() LastJob {
+	p.lastMu.Lock()
+	defer p.lastMu.Unlock()
+	return p.lastJob
+}
+
+func (p *Pool) markJob(kind, path string) {
+	p.lastMu.Lock()
+	p.lastJob = LastJob{Kind: kind, Path: path, Started: time.Now()}
+	p.lastMu.Unlock()
 }
 
 // ffJob is one queued ffmpeg unit (thumb or gif).
@@ -233,6 +294,14 @@ func (p *Pool) runFF(j ffJob) {
 	defer p.inflightCount.Add(-1)
 	defer p.inflight.Delete(j.inflightKey)
 
+	kindLabel := "thumb"
+	if j.kind == KindGif {
+		kindLabel = "gif"
+	}
+	p.markJob(kindLabel, j.path)
+	p.ffmpegRunning.Add(1)
+	defer p.ffmpegRunning.Add(-1)
+
 	var err error
 	switch j.kind {
 	case KindThumb:
@@ -241,6 +310,7 @@ func (p *Pool) runFF(j ffJob) {
 		_, err = thumb.GenerateGif(j.path, p.cfg, j.bucket)
 	}
 	if err != nil {
+		p.ffmpegFailed.Add(1)
 		logger.Error("ffmpeg job failed", err,
 			logger.F("kind", int(j.kind)),
 			logger.F("path", j.path),
@@ -248,6 +318,7 @@ func (p *Pool) runFF(j ffJob) {
 		)
 		return
 	}
+	p.ffmpegDone.Add(1)
 	if p.onFFReady != nil {
 		p.onFFReady()
 	}
@@ -431,20 +502,31 @@ func (p *Pool) runEncode(j encJob) {
 	defer p.inflightCount.Add(-1)
 	defer p.inflight.Delete(j.inflightKey)
 
+	kindLabel := "tile"
+	if j.isAnim {
+		kindLabel = "anim"
+	}
+	p.markJob(kindLabel, j.fsPath)
+	p.encodeRunning.Add(1)
+	defer p.encodeRunning.Add(-1)
+
 	if j.isAnim {
 		g, err := hd.LoadGIF(j.fsPath)
 		if err != nil {
+			p.encodeFailed.Add(1)
 			logger.Error("kitty anim load", err, logger.F("path", j.fsPath))
 			return
 		}
 		frames, delays := hd.ComposeFrames(g)
 		if len(frames) == 0 {
+			p.encodeFailed.Add(1)
 			logger.Warn("kitty anim no frames", logger.F("path", j.fsPath))
 			return
 		}
 		id := gifKittyID(j.srcPath)
 		enc, err := hd.EncodeKittyAnim(frames, delays, id, j.animK.cellCols, j.animK.cellRows)
 		if err != nil {
+			p.encodeFailed.Add(1)
 			logger.Error("kitty anim encode", err, logger.F("path", j.fsPath))
 			return
 		}
@@ -454,11 +536,13 @@ func (p *Pool) runEncode(j encJob) {
 	} else {
 		img, err := hd.LoadImage(j.fsPath)
 		if err != nil {
+			p.encodeFailed.Add(1)
 			logger.Error("kitty tile load", err, logger.F("path", j.fsPath))
 			return
 		}
 		enc, err := hd.EncodeKitty(img, j.tileK.cellCols, j.tileK.cellRows)
 		if err != nil {
+			p.encodeFailed.Add(1)
 			logger.Error("kitty tile encode", err, logger.F("path", j.fsPath))
 			return
 		}
@@ -466,6 +550,7 @@ func (p *Pool) runEncode(j encJob) {
 		p.tileLRU.put(j.tileK, enc)
 		p.tileMu.Unlock()
 	}
+	p.encodeDone.Add(1)
 	if p.onEncReady != nil {
 		p.onEncReady()
 	}

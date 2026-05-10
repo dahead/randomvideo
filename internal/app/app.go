@@ -24,6 +24,24 @@ func errStr(err error) string {
 	return err.Error()
 }
 
+// hexPreview formats up to limit bytes as a space-separated hex string.
+// Used by the hd_detect log event so a "no thumbnails" report can be
+// triaged from the NDJSON log without re-running the binary.
+func hexPreview(b []byte, limit int) string {
+	if len(b) > limit {
+		b = b[:limit]
+	}
+	out := make([]byte, 0, len(b)*3)
+	const hex = "0123456789abcdef"
+	for i, c := range b {
+		if i > 0 {
+			out = append(out, ' ')
+		}
+		out = append(out, hex[c>>4], hex[c&0x0f])
+	}
+	return string(out)
+}
+
 // Run starts the TUI rooted at rootPath and blocks until the user quits.
 //
 // When rootPath is empty, the app boots into the path picker: history popup
@@ -67,7 +85,8 @@ func Run(rootPath string, cfg config.AppConfig) error {
 	// to rasterm's env-var detection — that catches iTerm2 and sixel
 	// emulators which can't be probed the same way.
 	detectVia := "none"
-	if term.QueryKittyGraphics(t.In(), t) {
+	queryOK, queryRaw := term.QueryKittyGraphics(t.In(), t)
+	if queryOK {
 		hdSt.protocol = hd.ProtoKitty
 		hdSt.detectErr = nil
 		hdSt.detected = true
@@ -84,6 +103,12 @@ func Run(rootPath string, cfg config.AppConfig) error {
 	logger.Event("hd_detect",
 		logger.F("protocol", hdSt.protocol.String()),
 		logger.F("via", detectVia),
+		logger.F("query_ok", queryOK),
+		logger.F("query_raw_hex", hexPreview(queryRaw, 96)),
+		logger.F("query_raw_len", len(queryRaw)),
+		logger.F("term_env", os.Getenv("TERM")),
+		logger.F("term_program_env", os.Getenv("TERM_PROGRAM")),
+		logger.F("kitty_window_id_set", os.Getenv("KITTY_WINDOW_ID") != ""),
 		logger.F("error", errStr(hdSt.detectErr)),
 	)
 

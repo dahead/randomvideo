@@ -225,11 +225,11 @@ func (a *App) adjustListOffset() {
 	}
 }
 
-// listVisibleRows returns how many file rows the list view can show given the
-// current terminal height.
+// listVisibleRows returns how many file rows the list view can show given
+// the current terminal height. Reserves 3 rows on top (title, path, blank)
+// and reservedBottomRows at the bottom (activity / hint / error / status).
 func (a *App) listVisibleRows() int {
-	// Leave room for header (3) + footer (2).
-	v := a.rows - 5
+	v := a.rows - 3 - reservedBottomRows
 	if v < 1 {
 		v = 1
 	}

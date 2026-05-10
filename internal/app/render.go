@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"image"
+	"path/filepath"
 	"strings"
 
 	"randomvideo/internal/config"
@@ -24,9 +25,18 @@ const (
 	// Cyberpunk palette (xterm-256 indices).
 	colYellow  = "\x1b[38;5;226m" // primary accent — borders, brackets, highlights
 	colCyan    = "\x1b[38;5;51m"  // secondary accent — sections, status footer
+	colGreen   = "\x1b[38;5;46m"  // idle indicator LED
 	colMagenta = "\x1b[38;5;201m" // danger — errors, permanent-delete confirms
 	colDim     = "\x1b[38;5;245m" // muted text — hints, paths, helper labels
 )
+
+// reservedBottomRows is the number of rows the renderer reserves at the
+// bottom of the screen across all browse modes:
+//   row a.rows     — カタカナ identity strip (writeStatusFooter)
+//   row a.rows-1   — error message (when present)
+//   row a.rows-2   — footer hint (listFooterHint)
+//   row a.rows-3   — activity strip (LEDs + "creating thumbnail …")
+const reservedBottomRows = 4
 
 // Style helpers. accent/accentB use yellow (primary); the *2 family uses
 // cyan; danger uses magenta. dimStyle and bold remain neutral.
@@ -50,6 +60,129 @@ func hk(label string) string {
 // and the backdrop for that NCPD HUD feel.
 func section(name string) string {
 	return colCyan + "::" + name + styleReset
+}
+
+// led renders one Cyberpunk-style status LED for the top-right
+// indicator strip: a coloured ● bullet followed by a single-letter
+// label. Green = idle, yellow = working, magenta = error.
+func led(letter, color string) string {
+	return color + "●" + styleReset + colYellow + letter + styleReset
+}
+
+// indicatorStrip is the tri-LED status group that lives at the top
+// right of every screen: SCAN / CACHE / ENCODE.
+//   SCAN   green=idle, yellow=loading, magenta=error
+//   CACHE  green=idle, yellow=ffmpeg-running, magenta=ffmpeg-failed
+//   ENC    green=idle, yellow=encoder-running, magenta=encode-failed
+func (a *App) indicatorStrip() string {
+	scanCol := colGreen
+	if a.errorMessage != "" {
+		scanCol = colMagenta
+	} else if a.loading {
+		scanCol = colYellow
+	}
+	cacheCol := colGreen
+	encCol := colGreen
+	if a.pool != nil {
+		st := a.pool.Stats()
+		if st.FFFailed > 0 {
+			cacheCol = colMagenta
+		} else if st.FFRunning > 0 {
+			cacheCol = colYellow
+		}
+		if st.EncFailed > 0 {
+			encCol = colMagenta
+		} else if st.EncRunning > 0 {
+			encCol = colYellow
+		}
+	}
+	return colYellow + "[" + styleReset +
+		led("S", scanCol) + " " +
+		led("C", cacheCol) + " " +
+		led("E", encCol) +
+		colYellow + "]" + styleReset
+}
+
+// activityLine produces the one-line "what is the pool doing right
+// now" message that sits just above the shortcut hint footer. Returns
+// "" when nothing of interest is happening, so the caller can skip it.
+func (a *App) activityLine() string {
+	if a.loading {
+		return colYellow + ">>> " + section("indexing") +
+			dimStyle(fmt.Sprintf("  %s  %d found", a.rootPath, len(a.files))) +
+			styleReset
+	}
+	if a.pool == nil {
+		return ""
+	}
+	st := a.pool.Stats()
+	lj := a.pool.LastJob()
+	if st.FFRunning == 0 && st.EncRunning == 0 {
+		return ""
+	}
+	var counter string
+	switch lj.Kind {
+	case "thumb":
+		counter = fmt.Sprintf("thumb %d/%d", st.FFDone+1, len(a.files))
+	case "gif":
+		counter = fmt.Sprintf("gif %d/%d", st.FFDone+1, len(a.files))
+	case "tile":
+		counter = fmt.Sprintf("encode-tile %d", st.EncDone+1)
+	case "anim":
+		counter = fmt.Sprintf("encode-anim %d", st.EncDone+1)
+	default:
+		counter = "working"
+	}
+	name := lj.Path
+	if name != "" {
+		name = filepath.Base(name)
+	}
+	max := a.cols - 30
+	if max < 16 {
+		max = 16
+	}
+	if len(name) > max {
+		name = name[:max-1] + "…"
+	}
+	return colYellow + ">>> " + counter + ": " + styleReset + dimStyle(name)
+}
+
+// writeActivity paints the activity strip + indicator strip into the
+// row just above the shortcut footer. Centred yellow message, with the
+// LED group right-aligned on the same row.
+func (a *App) writeActivity(b *strings.Builder, row int) {
+	leds := a.indicatorStrip()
+	msg := a.activityLine()
+
+	// Visible widths (LEDs include ANSI; compute via term.VisibleWidth).
+	ledW := term.VisibleWidth(leds)
+	msgW := term.VisibleWidth(msg)
+
+	// Right-aligned LEDs.
+	b.WriteString(term.MoveTo(row, 1))
+	// Spaces for the left/centre, then leds at the right edge.
+	left := a.cols - ledW
+	if left < 0 {
+		left = 0
+	}
+	if msg == "" {
+		b.WriteString(strings.Repeat(" ", left))
+		b.WriteString(leds)
+		return
+	}
+	// Centre the activity message in the leftmost (a.cols - ledW) columns.
+	centre := (left - msgW) / 2
+	if centre < 0 {
+		centre = 0
+	}
+	right := left - msgW - centre
+	if right < 0 {
+		right = 0
+	}
+	b.WriteString(strings.Repeat(" ", centre))
+	b.WriteString(msg)
+	b.WriteString(strings.Repeat(" ", right))
+	b.WriteString(leds)
 }
 
 // render builds the current frame and writes it to the terminal in one shot.
@@ -84,6 +217,12 @@ func (a *App) render() {
 		a.renderHDPreview(&b)
 	}
 
+	// Activity strip (LEDs + "doing X" message) sits one row above the
+	// identity footer in every mode that's not a centred modal card.
+	switch a.mode {
+	case modeList, modeGrid:
+		a.writeActivity(&b, a.rows-3)
+	}
 	a.writeStatusFooter(&b)
 
 	a.t.WriteString(b.String())
@@ -169,6 +308,8 @@ func (a *App) renderList(b *strings.Builder) {
 		a.writeLineAt(b, startRow+i, marker+row+modStr)
 	}
 
+	// Reserved bottom rows: a.rows = identity strip,
+	// a.rows-1 = errorMessage, a.rows-2 = footer hint, a.rows-3 = activity.
 	a.writeLineAt(b, a.rows-2, listFooterHint())
 	if a.errorMessage != "" {
 		a.writeLineAt(b, a.rows-1, errStyle(summarizeError(a.errorMessage)))
@@ -208,7 +349,7 @@ func (a *App) renderGridText(b *strings.Builder) {
 	a.writeGridHeader(b)
 
 	const rowH = 2
-	rows := (a.rows - 5) / rowH
+	rows := (a.rows - 3 - reservedBottomRows) / rowH
 	if rows < 1 {
 		rows = 1
 	}
@@ -268,10 +409,10 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	}
 	cellRowH := imgRows + labelRows + gapRows
 
-	rows := (a.rows - 5) / cellRowH
+	rows := (a.rows - 3 - reservedBottomRows) / cellRowH
 	if rows < 1 {
 		rows = 1
-		imgRows = a.rows - 5 - labelRows - gapRows
+		imgRows = a.rows - 3 - reservedBottomRows - labelRows - gapRows
 		if imgRows < 1 {
 			imgRows = 1
 		}
