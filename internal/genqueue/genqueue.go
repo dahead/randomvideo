@@ -781,10 +781,14 @@ func isTransientReadErr(err error) bool {
 		return false
 	}
 	s := err.Error()
-	// stdlib jpeg/png/gif decoders all surface short-read situations
-	// as either io.ErrUnexpectedEOF or a wrapped variant containing
-	// "unexpected EOF" in the message.
-	return strings.Contains(s, "unexpected EOF")
+	// stdlib jpeg/png/gif decoders surface short-reads as a few
+	// recognisable phrases. Match all of them — false positives are
+	// fine here (treat as "retry later") but false negatives flood
+	// the error counter and break the LED.
+	return strings.Contains(s, "unexpected EOF") ||
+		strings.Contains(s, "not enough image data") ||
+		strings.Contains(s, "invalid image block") ||
+		strings.Contains(s, "could not get pixel offset")
 }
 
 // gifKittyID derives a stable kitty image id from a file path. The id is

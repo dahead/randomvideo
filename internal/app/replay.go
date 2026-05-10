@@ -85,19 +85,24 @@ func RunReplay(rootPath, scriptPath string, timeout time.Duration, cfg config.Ap
 		logger.F("timeout_sec", int(timeout.Seconds())),
 	)
 
+	// Match the user's actual ghostty layout so the replay exercises
+	// the same code paths as a real session: bigger cell pixels, wider
+	// terminal, optimal-bucket = 960. cellPxH > cellPxW reflects how
+	// kitty/ghostty report cells — the encoder picks an optimal
+	// thumbnail bucket from cellPxW × (cellW-1).
 	a := &App{
 		cfg:      cfg,
 		rootPath: rootPath,
 		t:        t,
 		events:   make(chan term.Event, 128),
 		redraw:   make(chan struct{}, 1),
-		cols:     120,
-		rows:     40,
+		cols:     161,
+		rows:     60,
 		gridCols: defaultGridCols,
 		gridRows: defaultGridRows,
 		gridZoom: cfg.GridZoom,
-		cellPxW:  8,
-		cellPxH:  16,
+		cellPxW:  19,
+		cellPxH:  46,
 		sortMode: sortNameAsc,
 	}
 	a.pool = genqueue.New(cfg, a.requestRedraw, a.imageReady)
