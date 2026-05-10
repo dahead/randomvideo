@@ -146,3 +146,38 @@ func TestPadRightAndTruncate(t *testing.T) {
 		t.Fatalf("Truncate=%q", got)
 	}
 }
+
+// TestParserAPCResponseSwallowed regresses the live bug where a kitty
+// graphics OK reply ("\x1b_Gi=29832813;OK\x1b\\") was being parsed as
+// a stream of fake key events ('=' == zoom in, 'O' == sort cycle, …).
+// The parser must consume the entire APC body and emit nothing.
+func TestParserAPCResponseSwallowed(t *testing.T) {
+	got := feedAll("\x1b_Gi=29832813;OK\x1b\\")
+	if len(got) != 0 {
+		t.Fatalf("APC reply leaked %d events: %#v", len(got), got)
+	}
+}
+
+func TestParserOSCSwallowedBEL(t *testing.T) {
+	got := feedAll("\x1b]10;rgb:ffff/ffff/ffff\x07")
+	if len(got) != 0 {
+		t.Fatalf("OSC reply leaked %d events: %#v", len(got), got)
+	}
+}
+
+func TestParserDCSSwallowed(t *testing.T) {
+	got := feedAll("\x1bP1$rabc\x1b\\")
+	if len(got) != 0 {
+		t.Fatalf("DCS reply leaked %d events: %#v", len(got), got)
+	}
+}
+
+// After consuming an APC the parser must be back in stateGround so a
+// real keypress that follows still reaches the app.
+func TestParserResumesAfterAPC(t *testing.T) {
+	got := feedAll("\x1b_Gi=1;OK\x1b\\X")
+	want := []Event{KeyEvent{Key: "X", Rune: 'X'}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v want %#v", got, want)
+	}
+}

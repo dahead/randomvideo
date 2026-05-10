@@ -364,20 +364,17 @@ func (a *App) renderList(b *strings.Builder) {
 }
 
 // listFooterHint shows only the minimum set of hotkeys; the full table
-// is one keypress away via F1 / F2 (overlay) so we don't crowd the UI.
+// is one keypress away via F1 (overlay) so we don't crowd the UI.
 func listFooterHint() string {
 	return hk("ENTR") + dimStyle(":open  ") +
 		hk("F1") + dimStyle(":overlay  ") +
 		hk("F3") + dimStyle(":dir  ") +
 		hk("F4") + dimStyle(":filter  ") +
 		hk("F7") + dimStyle(":history  ") +
-		hk("F9") + dimStyle(":random  ") +
-		hk("F10") + dimStyle(":shuffle  ") +
-		hk("F11") + dimStyle(":sort  ") +
-		hk("TAB") + dimStyle(":grid  ") +
-		hk("+/-") + dimStyle(":zoom  ") +
+		hk("F12") + dimStyle("/") + hk("F2") + dimStyle(":zoom-/+  ") +
 		hk("S+L/R") + dimStyle(":cols  ") +
 		hk("S+U/D") + dimStyle(":rows  ") +
+		hk("TAB") + dimStyle(":grid  ") +
 		hk("^C") + dimStyle(":quit")
 }
 
@@ -1067,7 +1064,8 @@ func shortcutTable() [][2]string {
 		{"TAB", "Toggle list / grid view"},
 		{"DEL", "Move selected file to trash (with confirm)"},
 		{"S+DEL", "Permanently delete file (with confirm)"},
-		{"F1 / F2", "Toggle this overlay"},
+		{"F1", "Toggle this overlay"},
+		{"F2", "Grid zoom OUT (smaller cells)"},
 		{"F3", "Open a different directory"},
 		{"F4", "Re-enter the filter prompt"},
 		{"F5", "Rescan directory"},
@@ -1077,7 +1075,7 @@ func shortcutTable() [][2]string {
 		{"F9", "Open a random file"},
 		{"F10", "Shuffle file list"},
 		{"F11", "Cycle sort: name/modified asc/desc"},
-		{"+ / -", "Zoom grid in / out (both dims)"},
+		{"F12", "Grid zoom IN (bigger cells)"},
 		{"S+L/R", "Decrease / increase grid columns"},
 		{"S+U/D", "Decrease / increase grid rows"},
 		{"ESC", "Back to filter / close modal"},

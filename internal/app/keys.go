@@ -225,9 +225,15 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	// Plain letters and symbols deliberately do nothing here so future
 	// filter/path inputs can stay free.
 	switch e.Key {
-	case "f1", "f2":
+	case "f1":
 		a.prevMode = a.mode
 		a.mode = modeOverlay
+		return false
+	case "f2":
+		a.gridZoomOut()
+		return false
+	case "f12":
+		a.gridZoomIn()
 		return false
 	case "f3":
 		a.prevMode = a.mode
@@ -292,19 +298,10 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	case "shift+delete":
 		a.requestDelete(true)
 		return false
-	// Grid zoom — symmetric: shrinks/grows BOTH columns and rows so the
-	// user can dial the cell size up or down with one keypress. Most
-	// terminals strip the Ctrl modifier from Ctrl+Plus/Ctrl+Minus and
-	// just deliver the bare '=' or '-' byte, so we bind those plain
-	// keys directly. '+' is included for layouts where Shift gets
-	// through (e.g. some Linux/wayland combos).
-	case "=", "+", "ctrl++", "ctrl+=":
-		a.gridZoomIn()
-		return false
-	case "-", "ctrl+-", "ctrl+_":
-		a.gridZoomOut()
-		return false
-	// Asymmetric controls — change one dimension at a time.
+	// Asymmetric controls — change one dimension at a time. Shift+arrow
+	// is safe across kitty/ghostty/wezterm: those terminals do NOT
+	// rebind Shift+Arrow as a built-in shortcut, and the SGR-modifier
+	// CSI sequence reaches the parser as "shift+left" etc.
 	case "shift+left":
 		a.gridDecrCols()
 		return false

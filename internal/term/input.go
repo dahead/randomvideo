@@ -127,6 +127,18 @@ const (
 	stateEsc
 	stateCSI
 	stateSS3
+	// stateString covers the body of an APC (ESC _), DCS (ESC P), or
+	// OSC (ESC ]) string. We don't expose any of these to the app —
+	// they're terminal-protocol replies (kitty graphics OK responses,
+	// xterm OSC color queries, …) and emitting their bytes as fake
+	// keystrokes is what made the grid "zoom by itself": the kitty
+	// reply contained `=`, which the browse-mode handler treated as a
+	// zoom-in keypress.
+	stateString
+	// stateStringEsc is the in-string state after seeing ESC; the
+	// terminator is ESC \ (ST). A non-\ byte means it was a stray ESC
+	// inside the body — fall back to stateString.
+	stateStringEsc
 )
 
 func newParser() *parser { return &parser{} }
@@ -153,6 +165,34 @@ func (p *parser) feed(b byte) []Event {
 		return p.feedCSI(b)
 	case stateSS3:
 		return p.feedSS3(b)
+	case stateString:
+		return p.feedString(b)
+	case stateStringEsc:
+		return p.feedStringEsc(b)
+	}
+	return nil
+}
+
+// feedString consumes the body of an APC/DCS/OSC sequence and emits
+// nothing. ST (ESC \) terminates; BEL (0x07) is the OSC alternative
+// terminator and is also accepted.
+func (p *parser) feedString(b byte) []Event {
+	switch b {
+	case 0x1b:
+		p.state = stateStringEsc
+	case 0x07:
+		p.state = stateGround
+	}
+	return nil
+}
+
+func (p *parser) feedStringEsc(b byte) []Event {
+	if b == '\\' {
+		p.state = stateGround
+	} else {
+		// Stray ESC inside the string body — re-enter the body. Don't
+		// emit, the byte is still part of the terminal's reply.
+		p.state = stateString
 	}
 	return nil
 }
@@ -215,6 +255,13 @@ func (p *parser) feedEsc(b byte) []Event {
 		return nil
 	case 'O':
 		p.state = stateSS3
+		return nil
+	case '_', 'P', ']':
+		// APC (ESC _), DCS (ESC P), OSC (ESC ]). Body must be
+		// silently consumed until ST or BEL — the terminal is replying
+		// to one of our protocol queries (kitty graphics, OSC color),
+		// the user did not press any key.
+		p.state = stateString
 		return nil
 	default:
 		p.state = stateGround
