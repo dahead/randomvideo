@@ -10,11 +10,13 @@ import (
 
 // handleKey dispatches a single KeyEvent to the active mode. Returns true if
 // the event should terminate the app.
+//
+// Note: Ctrl+C is *not* handled here. ISIG is re-enabled in term.Init so
+// the kernel turns ^C into a real SIGINT, which the signal handler in
+// app.Run translates into a clean t.Restore + os.Exit(130). That stays
+// reliable even if this loop is blocked on TTY back-pressure or a slow
+// renderer.
 func (a *App) handleKey(e term.KeyEvent) bool {
-	if e.Key == "ctrl+c" {
-		return true
-	}
-
 	switch a.mode {
 	case modeHelp:
 		a.mode = a.prevMode
@@ -72,7 +74,7 @@ func (a *App) handleSearchKey(e term.KeyEvent) bool {
 			a.searchCursorPos++
 		}
 		return false
-	case "/":
+	case "f3":
 		a.prevMode = a.mode
 		a.mode = modeDirInput
 		a.dirInputValue = ""
@@ -164,7 +166,7 @@ func (a *App) handleHistoryKey(e term.KeyEvent) bool {
 		}
 		a.mode = a.prevMode
 		return false
-	case "/":
+	case "f3":
 		a.mode = modeDirInput
 		a.dirInputValue = ""
 		a.dirInputCursor = 0
@@ -224,7 +226,7 @@ func (a *App) handleHDPreviewKey(e term.KeyEvent) bool {
 func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	// Global cross-mode shortcuts first.
 	switch e.Key {
-	case "?":
+	case "f1":
 		a.prevMode = a.mode
 		a.mode = modeHelp
 		return false
@@ -232,11 +234,19 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 		a.prevMode = a.mode
 		a.mode = modeOverlay
 		return false
-	case "/":
+	case "f3":
 		a.prevMode = a.mode
 		a.mode = modeDirInput
 		a.dirInputValue = ""
 		a.dirInputCursor = 0
+		return false
+	case "f4":
+		a.cancelScan()
+		a.loading = false
+		a.prevMode = a.mode
+		a.mode = modeSearch
+		a.searchInput = ""
+		a.searchCursorPos = 0
 		return false
 	case "f7":
 		a.openHistory()

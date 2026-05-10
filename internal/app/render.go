@@ -118,9 +118,9 @@ func (a *App) renderSearch(b *strings.Builder) {
 	a.renderBackdrop(b)
 
 	hint := hk("ENTR") + dimStyle(" search   ") +
-		hk("/") + dimStyle(" dir   ") +
+		hk("F3") + dimStyle(" dir   ") +
 		hk("F7") + dimStyle(" history   ") +
-		hk("?") + dimStyle(" help   ") +
+		hk("F1") + dimStyle(" help   ") +
 		hk("ESC") + dimStyle(" quit")
 
 	inner := a.cardInnerWidth()
@@ -184,13 +184,13 @@ func listFooterHint() string {
 		hk("[/]") + dimStyle(":zoom  ") +
 		hk("DEL") + dimStyle(":trash  ") +
 		hk("TAB") + dimStyle(":grid  ") +
+		hk("F1") + dimStyle(":help  ") +
+		hk("F3") + dimStyle(":dir  ") +
+		hk("F4") + dimStyle(":filter  ") +
 		hk("F5") + dimStyle(":rescan  ") +
 		hk("F6") + dimStyle(":filemgr  ") +
 		hk("F7") + dimStyle(":history  ") +
-		hk("/") + dimStyle(":dir  ") +
-		hk("i") + dimStyle(":overlay  ") +
-		hk("?") + dimStyle(":help  ") +
-		hk("ESC") + dimStyle(":search")
+		hk("i") + dimStyle(":overlay")
 }
 
 func (a *App) renderGrid(b *strings.Builder) {
@@ -334,10 +334,10 @@ func (a *App) renderGridHD(b *strings.Builder) {
 			if emitImages {
 				seq := ""
 				if a.isVideo(f.Path) {
-					seq = a.pool.KittyAnim(f.Path, bucket, uint32(cellW-1), uint32(imgRows))
+					seq = a.pool.KittyAnim(f.Path, bucket, uint32(cellW-1), uint32(imgRows), genqueue.PriVisible)
 				}
 				if seq == "" {
-					seq = a.pool.KittyTile(f.Path, bucket, uint32(cellW-1), uint32(imgRows))
+					seq = a.pool.KittyTile(f.Path, bucket, uint32(cellW-1), uint32(imgRows), genqueue.PriVisible)
 				}
 				if seq != "" {
 					b.WriteString(term.MoveTo(cellY, cellX))
@@ -397,37 +397,56 @@ func scanPulse(count int) string {
 }
 
 // scheduleVisibleAndAhead asks the generator pool to produce thumbnails for
-// the visible grid range plus two pages of look-ahead in either direction,
-// at the given bucket width, and to pre-encode the kitty escape strings for
-// the same range so that nothing heavy runs on the UI goroutine when those
-// cells scroll into view. Pool deduplicates requests, so calling this every
-// render is cheap.
+// the visible grid range plus two pages of look-ahead in either direction.
+// The visible cells are queued at PriVisible so worker goroutines pick them
+// up before the look-ahead range; KittyTile/KittyAnim double as
+// schedule-on-miss for the encode stage. Pool deduplicates requests, so
+// calling this every render is cheap.
 func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket, cellCols, cellRows int) {
 	if a.pool == nil {
 		return
 	}
+	visStart := startRow * a.gridCols
+	visEnd := (startRow + visibleRows) * a.gridCols
+	if visStart < 0 {
+		visStart = 0
+	}
+	if visEnd > len(a.files) {
+		visEnd = len(a.files)
+	}
+
 	rng := visibleRows * 2
-	from := (startRow - rng) * a.gridCols
-	to := (startRow + visibleRows + rng) * a.gridCols
-	if from < 0 {
-		from = 0
+	ahdStart := (startRow - rng) * a.gridCols
+	ahdEnd := (startRow + visibleRows + rng) * a.gridCols
+	if ahdStart < 0 {
+		ahdStart = 0
 	}
-	if to > len(a.files) {
-		to = len(a.files)
+	if ahdEnd > len(a.files) {
+		ahdEnd = len(a.files)
 	}
+
 	cc := uint32(cellCols)
 	cr := uint32(cellRows)
-	for i := from; i < to; i++ {
-		p := a.files[i].Path
-		a.pool.Request(p, genqueue.KindThumb, bucket)
-		// KittyTile/KittyAnim double as schedule-on-miss for the encode
-		// stage; the returned string is unused here, the renderer reads
-		// the cache directly when it draws the visible window.
-		_ = a.pool.KittyTile(p, bucket, cc, cr)
-		if a.isVideo(p) {
-			a.pool.Request(p, genqueue.KindGif, bucket)
-			_ = a.pool.KittyAnim(p, bucket, cc, cr)
+
+	// 1) Visible window first — these are the cells the user is looking at.
+	for i := visStart; i < visEnd; i++ {
+		a.scheduleOne(a.files[i].Path, bucket, cc, cr, genqueue.PriVisible)
+	}
+	// 2) Look-ahead range, skipping the visible slice we already handled.
+	for i := ahdStart; i < ahdEnd; i++ {
+		if i >= visStart && i < visEnd {
+			continue
 		}
+		a.scheduleOne(a.files[i].Path, bucket, cc, cr, genqueue.PriAhead)
+	}
+}
+
+func (a *App) scheduleOne(path string, bucket int, cc, cr uint32, pri int) {
+	a.pool.Request(path, genqueue.KindThumb, bucket, pri)
+	_ = a.pool.KittyTile(path, bucket, cc, cr, pri)
+	if a.isVideo(path) {
+		a.pool.Request(path, genqueue.KindGif, bucket, pri)
+		_ = a.pool.KittyAnim(path, bucket, cc, cr, pri)
 	}
 }
 
@@ -459,7 +478,7 @@ func (a *App) renderHistory(b *strings.Builder) {
 
 	hint := hk("ENTR") + dimStyle(" open   ") +
 		hk("UP") + dimStyle("/") + hk("DN") + dimStyle(" navigate   ") +
-		hk("/") + dimStyle(" new path   ") +
+		hk("F3") + dimStyle(" new path   ") +
 		hk("ESC") + dimStyle(" back")
 
 	inner := a.cardInnerWidth()
@@ -780,14 +799,15 @@ func shortcutTable() [][2]string {
 		{"[/]", "Zoom out / in (cell row height)"},
 		{"DEL", "Move selected file to trash (with confirm)"},
 		{"S+DEL", "Permanently delete file (with confirm)"},
+		{"F1", "Full help screen"},
+		{"F3", "Open a different directory"},
+		{"F4", "Re-enter the filter prompt"},
 		{"F5", "Rescan directory"},
 		{"F6", "Open file manager at selection"},
 		{"F7", "Show directory history"},
-		{"/", "Open a different directory"},
 		{"i", "Toggle this overlay"},
-		{"?", "Full help screen"},
-		{"ESC", "Back to search / close mode"},
-		{"^C", "Quit"},
+		{"ESC", "Back to filter / close mode"},
+		{"^C", "Quit (always works, even on a stuck UI)"},
 	}
 }
 

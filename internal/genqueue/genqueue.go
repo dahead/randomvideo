@@ -1,15 +1,20 @@
 // Package genqueue runs ffmpeg-driven thumbnail/GIF generation and the
 // CPU-bound kitty image/animation encoding off the UI goroutine.
 //
-// Two independent worker pools share one Pool struct: an ffmpeg pool sized
-// to the configured CPU budget for KindThumb/KindGif jobs, and a smaller
-// encode pool for kitty-protocol encoding so that long ffmpeg runs cannot
-// starve the renderer of fresh images.
+// The pool is split into two stages — an ffmpeg stage and an encoding
+// stage — each with its own fixed worker pool. Within every stage,
+// jobs flow through two priority channels: a visible queue (pri=0,
+// what the user is looking at right now) and an ahead queue (pri=1,
+// look-ahead into the not-yet-visible scroll range). Workers always
+// drain the visible channel first via a non-blocking probe, only
+// falling back to the ahead channel when the visible queue is empty.
+// That guarantees the cells under the cursor finish before far-away
+// thumbnails consume worker slots.
 //
-// The encoded escape strings live in bounded LRU caches owned by the pool;
-// the renderer only ever reads through KittyTile / KittyAnim, which look
-// up the cache and schedule a background encode on miss. The renderer
-// never decodes or encodes images itself.
+// Encoded escape strings live in bounded LRU caches owned by the pool;
+// the renderer only ever reads through KittyTile / KittyAnim, which
+// look up the cache and schedule a background encode on miss. The
+// renderer never decodes or encodes images itself.
 package genqueue
 
 import (
@@ -39,27 +44,34 @@ const (
 	KindGif
 )
 
+// Priority controls which queue a request lands on. PriVisible is reserved
+// for cells the user is currently looking at; PriAhead covers look-ahead.
+const (
+	PriVisible = 0
+	PriAhead   = 1
+)
+
 const (
 	ffmpegMaxWorkers = 8
 	encodeMaxWorkers = 4
 	encCacheCap      = 256
+	queueCap         = 512
 )
 
 // Pool dedups + throttles asynchronous thumbnail/GIF generation and the
 // kitty-encoding stage. A single pool is owned by App; the renderer calls
 // the lookup methods every frame and dedup keeps the caller cheap.
 type Pool struct {
-	cfg        config.AppConfig
-	ffmpegSem  chan struct{}
-	encodeSem  chan struct{}
-	inflight   sync.Map
+	cfg config.AppConfig
+
+	ffVis, ffAhd chan ffJob
+	encVis, encAhd chan encJob
+
+	inflight      sync.Map
+	inflightCount atomic.Int64
+
 	onFFReady  func()
 	onEncReady func()
-
-	// inflightCount is the number of worker goroutines currently spawned
-	// (queued or running). Exposed through Inflight() so the headless
-	// runner can poll for "cache phase drained".
-	inflightCount atomic.Int64
 
 	tileMu  sync.Mutex
 	tileLRU *lruCache
@@ -68,36 +80,65 @@ type Pool struct {
 	animLRU *lruCache
 }
 
-// Inflight returns the number of jobs currently queued or executing.
-// Useful for headless / benchmark callers that want to wait until the
-// cache phase has drained.
-func (p *Pool) Inflight() int64 { return p.inflightCount.Load() }
+// ffJob is one queued ffmpeg unit (thumb or gif).
+type ffJob struct {
+	path        string
+	kind        Kind
+	bucket      int
+	inflightKey string
+}
 
-// New starts a pool. The ffmpeg worker count is runtime.NumCPU() ×
-// cfg.MaxCPUPercent / 100, clamped to [1, ffmpegMaxWorkers]; the encode
-// pool is sized the same but clamped to [1, encodeMaxWorkers] so the two
-// stages can run concurrently without overwhelming the host.
+// encJob is one queued kitty-encoding unit (tile or animation).
+type encJob struct {
+	isAnim      bool
+	srcPath     string // original file path; only used for the animation image-id
+	fsPath      string // resolved thumbPath or gifPath on disk
+	tileK       tileKey
+	animK       animKey
+	inflightKey string
+}
+
+// New starts the worker goroutines and returns a ready-to-use Pool.
 //
-// onFFReady fires once per successful ffmpeg job (KindThumb/KindGif), so
-// the renderer can re-schedule the encode stage; onEncReady fires once per
-// successful encode (KittyTile/KittyAnim), signalling that a brand-new
-// escape string is sitting in the cache and the next render must actually
-// emit images even if the layout key did not change.
+// onFFReady fires once per successful ffmpeg job, so the renderer can
+// re-schedule the encode stage; onEncReady fires once per successful
+// encode (KittyTile/KittyAnim), signalling that a brand-new escape string
+// is sitting in the cache and the next render must actually emit images
+// even if the layout key did not change.
 func New(cfg config.AppConfig, onFFReady, onEncReady func()) *Pool {
 	n := runtime.NumCPU() * cfg.MaxCPUPercent / 100
 	ff := clamp(n, 1, ffmpegMaxWorkers)
 	en := clamp(n, 1, encodeMaxWorkers)
-	logger.Logf("genqueue: ffmpeg=%d workers, encode=%d workers", ff, en)
-	return &Pool{
+	logger.Event("pool_init",
+		logger.F("ffmpeg_workers", ff),
+		logger.F("encode_workers", en),
+		logger.F("queue_cap", queueCap),
+		logger.F("cache_cap", encCacheCap),
+	)
+	p := &Pool{
 		cfg:        cfg,
-		ffmpegSem:  make(chan struct{}, ff),
-		encodeSem:  make(chan struct{}, en),
+		ffVis:      make(chan ffJob, queueCap),
+		ffAhd:      make(chan ffJob, queueCap),
+		encVis:     make(chan encJob, queueCap),
+		encAhd:     make(chan encJob, queueCap),
 		onFFReady:  onFFReady,
 		onEncReady: onEncReady,
 		tileLRU:    newLRU(encCacheCap),
 		animLRU:    newLRU(encCacheCap),
 	}
+	for i := 0; i < ff; i++ {
+		go p.ffmpegWorker()
+	}
+	for i := 0; i < en; i++ {
+		go p.encodeWorker()
+	}
+	return p
 }
+
+// Inflight returns the number of jobs currently queued or executing.
+// Useful for headless / benchmark callers that want to wait until the
+// cache phase has drained.
+func (p *Pool) Inflight() int64 { return p.inflightCount.Load() }
 
 func clamp(v, lo, hi int) int {
 	if v < lo {
@@ -109,11 +150,55 @@ func clamp(v, lo, hi int) int {
 	return v
 }
 
-// Request enqueues an ffmpeg job (KindThumb or KindGif) if one is not
-// already in flight for the same (path, kind, bucket). Returns immediately;
-// actual work runs in a worker goroutine that blocks on the ffmpeg
-// semaphore.
-func (p *Pool) Request(path string, kind Kind, bucket int) {
+// ffmpegWorker pulls one ffmpeg job at a time. Visible queue has strict
+// priority: a non-blocking probe happens first, and only when the visible
+// channel is empty does the worker fall back to the regular two-way select.
+func (p *Pool) ffmpegWorker() {
+	for {
+		select {
+		case j := <-p.ffVis:
+			p.runFF(j)
+		default:
+			select {
+			case j := <-p.ffVis:
+				p.runFF(j)
+			case j := <-p.ffAhd:
+				p.runFF(j)
+			}
+		}
+	}
+}
+
+func (p *Pool) runFF(j ffJob) {
+	defer p.inflightCount.Add(-1)
+	defer p.inflight.Delete(j.inflightKey)
+
+	var err error
+	switch j.kind {
+	case KindThumb:
+		_, err = thumb.Generate(j.path, p.cfg, j.bucket)
+	case KindGif:
+		_, err = thumb.GenerateGif(j.path, p.cfg, j.bucket)
+	}
+	if err != nil {
+		logger.Error("ffmpeg job failed", err,
+			logger.F("kind", int(j.kind)),
+			logger.F("path", j.path),
+			logger.F("bucket", j.bucket),
+		)
+		return
+	}
+	if p.onFFReady != nil {
+		p.onFFReady()
+	}
+}
+
+// Request enqueues an ffmpeg job (KindThumb or KindGif) at the given
+// priority. Returns immediately. Re-requesting the same (path, kind,
+// bucket) while one is in flight is a no-op (dedup); when the queue is
+// full at the requested priority the request is dropped silently — the
+// next render iteration will re-issue it.
+func (p *Pool) Request(path string, kind Kind, bucket, pri int) {
 	if path == "" || bucket <= 0 {
 		return
 	}
@@ -122,27 +207,21 @@ func (p *Pool) Request(path string, kind Kind, bucket int) {
 		return
 	}
 	p.inflightCount.Add(1)
-	go func() {
-		defer p.inflightCount.Add(-1)
-		defer p.inflight.Delete(key)
-		p.ffmpegSem <- struct{}{}
-		defer func() { <-p.ffmpegSem }()
 
-		var err error
-		switch kind {
-		case KindThumb:
-			_, err = thumb.Generate(path, p.cfg, bucket)
-		case KindGif:
-			_, err = thumb.GenerateGif(path, p.cfg, bucket)
-		}
-		if err != nil {
-			logger.Logf("genqueue ff %d %s w%d: %v", kind, path, bucket, err)
-			return
-		}
-		if p.onFFReady != nil {
-			p.onFFReady()
-		}
-	}()
+	j := ffJob{path: path, kind: kind, bucket: bucket, inflightKey: key}
+	ch := p.ffAhd
+	if pri == PriVisible {
+		ch = p.ffVis
+	}
+	select {
+	case ch <- j:
+	default:
+		// Queue full: drop the request. Renderer will re-issue on the
+		// next frame. Without this drop a busy scan could deadlock the
+		// scheduler on a full channel.
+		p.inflight.Delete(key)
+		p.inflightCount.Add(-1)
+	}
 }
 
 // tileKey + animKey index the encoded-string LRUs. cellCols/cellRows are
@@ -162,10 +241,9 @@ type animKey struct {
 
 // KittyTile returns the cached kitty escape sequence for the static
 // thumbnail of path at the given bucket and cell box. On a miss it
-// schedules a background encode (if the source thumbnail file exists) and
-// returns "". The renderer is expected to call this every frame and
-// repaint when onReady fires.
-func (p *Pool) KittyTile(path string, bucket int, cellCols, cellRows uint32) string {
+// schedules a background encode at the given priority (if the source
+// thumbnail file exists) and returns "".
+func (p *Pool) KittyTile(path string, bucket int, cellCols, cellRows uint32, pri int) string {
 	if path == "" || cellCols == 0 || cellRows == 0 {
 		return ""
 	}
@@ -182,39 +260,33 @@ func (p *Pool) KittyTile(path string, bucket int, cellCols, cellRows uint32) str
 	if _, err := os.Stat(thumbPath); err != nil {
 		return ""
 	}
-	p.scheduleTileEncode(thumbPath, key)
+	p.scheduleTileEncode(thumbPath, key, pri)
 	return ""
 }
 
-func (p *Pool) scheduleTileEncode(thumbPath string, key tileKey) {
+func (p *Pool) scheduleTileEncode(thumbPath string, key tileKey, pri int) {
 	jkey := fmt.Sprintf("etile|%dx%d|%s", key.cellCols, key.cellRows, thumbPath)
 	if _, busy := p.inflight.LoadOrStore(jkey, true); busy {
 		return
 	}
 	p.inflightCount.Add(1)
-	go func() {
-		defer p.inflightCount.Add(-1)
-		defer p.inflight.Delete(jkey)
-		p.encodeSem <- struct{}{}
-		defer func() { <-p.encodeSem }()
 
-		img, err := hd.LoadImage(thumbPath)
-		if err != nil {
-			logger.Logf("kitty tile load %s: %v", thumbPath, err)
-			return
-		}
-		enc, err := hd.EncodeKitty(img, key.cellCols, key.cellRows)
-		if err != nil {
-			logger.Logf("kitty tile encode %s: %v", thumbPath, err)
-			return
-		}
-		p.tileMu.Lock()
-		p.tileLRU.put(key, enc)
-		p.tileMu.Unlock()
-		if p.onEncReady != nil {
-			p.onEncReady()
-		}
-	}()
+	j := encJob{
+		isAnim:      false,
+		fsPath:      thumbPath,
+		tileK:       key,
+		inflightKey: jkey,
+	}
+	ch := p.encAhd
+	if pri == PriVisible {
+		ch = p.encVis
+	}
+	select {
+	case ch <- j:
+	default:
+		p.inflight.Delete(jkey)
+		p.inflightCount.Add(-1)
+	}
 }
 
 // KittyAnim returns the cached kitty animation escape stream for the GIF
@@ -222,7 +294,7 @@ func (p *Pool) scheduleTileEncode(thumbPath string, key tileKey) {
 // KittyTile: cache hit → string, miss with on-disk GIF → schedule and
 // return "", miss without on-disk GIF → "" (caller still needs to
 // Request(KindGif, ...) to produce it).
-func (p *Pool) KittyAnim(path string, bucket int, cellCols, cellRows uint32) string {
+func (p *Pool) KittyAnim(path string, bucket int, cellCols, cellRows uint32, pri int) string {
 	if path == "" || cellCols == 0 || cellRows == 0 {
 		return ""
 	}
@@ -239,45 +311,96 @@ func (p *Pool) KittyAnim(path string, bucket int, cellCols, cellRows uint32) str
 	if _, err := os.Stat(gifPath); err != nil {
 		return ""
 	}
-	p.scheduleAnimEncode(path, gifPath, key)
+	p.scheduleAnimEncode(path, gifPath, key, pri)
 	return ""
 }
 
-func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey) {
+func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey, pri int) {
 	jkey := fmt.Sprintf("eanim|%dx%d|%s", key.cellCols, key.cellRows, gifPath)
 	if _, busy := p.inflight.LoadOrStore(jkey, true); busy {
 		return
 	}
 	p.inflightCount.Add(1)
-	go func() {
-		defer p.inflightCount.Add(-1)
-		defer p.inflight.Delete(jkey)
-		p.encodeSem <- struct{}{}
-		defer func() { <-p.encodeSem }()
 
-		g, err := hd.LoadGIF(gifPath)
+	j := encJob{
+		isAnim:      true,
+		srcPath:     srcPath,
+		fsPath:      gifPath,
+		animK:       key,
+		inflightKey: jkey,
+	}
+	ch := p.encAhd
+	if pri == PriVisible {
+		ch = p.encVis
+	}
+	select {
+	case ch <- j:
+	default:
+		p.inflight.Delete(jkey)
+		p.inflightCount.Add(-1)
+	}
+}
+
+// encodeWorker mirrors ffmpegWorker: priority drain of the visible queue
+// before the ahead queue.
+func (p *Pool) encodeWorker() {
+	for {
+		select {
+		case j := <-p.encVis:
+			p.runEncode(j)
+		default:
+			select {
+			case j := <-p.encVis:
+				p.runEncode(j)
+			case j := <-p.encAhd:
+				p.runEncode(j)
+			}
+		}
+	}
+}
+
+func (p *Pool) runEncode(j encJob) {
+	defer p.inflightCount.Add(-1)
+	defer p.inflight.Delete(j.inflightKey)
+
+	if j.isAnim {
+		g, err := hd.LoadGIF(j.fsPath)
 		if err != nil {
-			logger.Logf("kitty anim load %s: %v", gifPath, err)
+			logger.Error("kitty anim load", err, logger.F("path", j.fsPath))
 			return
 		}
 		frames, delays := hd.ComposeFrames(g)
 		if len(frames) == 0 {
-			logger.Logf("kitty anim %s: no frames", gifPath)
+			logger.Warn("kitty anim no frames", logger.F("path", j.fsPath))
 			return
 		}
-		id := gifKittyID(srcPath)
-		enc, err := hd.EncodeKittyAnim(frames, delays, id, key.cellCols, key.cellRows)
+		id := gifKittyID(j.srcPath)
+		enc, err := hd.EncodeKittyAnim(frames, delays, id, j.animK.cellCols, j.animK.cellRows)
 		if err != nil {
-			logger.Logf("kitty anim encode %s: %v", gifPath, err)
+			logger.Error("kitty anim encode", err, logger.F("path", j.fsPath))
 			return
 		}
 		p.animMu.Lock()
-		p.animLRU.put(key, enc)
+		p.animLRU.put(j.animK, enc)
 		p.animMu.Unlock()
-		if p.onEncReady != nil {
-			p.onEncReady()
+	} else {
+		img, err := hd.LoadImage(j.fsPath)
+		if err != nil {
+			logger.Error("kitty tile load", err, logger.F("path", j.fsPath))
+			return
 		}
-	}()
+		enc, err := hd.EncodeKitty(img, j.tileK.cellCols, j.tileK.cellRows)
+		if err != nil {
+			logger.Error("kitty tile encode", err, logger.F("path", j.fsPath))
+			return
+		}
+		p.tileMu.Lock()
+		p.tileLRU.put(j.tileK, enc)
+		p.tileMu.Unlock()
+	}
+	if p.onEncReady != nil {
+		p.onEncReady()
+	}
 }
 
 // gifKittyID derives a stable kitty image id from a file path. The id is

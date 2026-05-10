@@ -137,11 +137,11 @@ func cachePhase(ctx context.Context, pool *genqueue.Pool, paths []string, visibl
 
 	for i := 0; i < n; i++ {
 		p := paths[i]
-		pool.Request(p, genqueue.KindThumb, bucket)
-		_ = pool.KittyTile(p, bucket, cellCols, cellRows)
+		pool.Request(p, genqueue.KindThumb, bucket, genqueue.PriVisible)
+		_ = pool.KittyTile(p, bucket, cellCols, cellRows, genqueue.PriVisible)
 		if videoExts[strings.ToLower(filepath.Ext(p))] {
-			pool.Request(p, genqueue.KindGif, bucket)
-			_ = pool.KittyAnim(p, bucket, cellCols, cellRows)
+			pool.Request(p, genqueue.KindGif, bucket, genqueue.PriVisible)
+			_ = pool.KittyAnim(p, bucket, cellCols, cellRows, genqueue.PriVisible)
 		}
 	}
 
