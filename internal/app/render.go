@@ -36,14 +36,12 @@ func animDelay(a *hd.AnimFrames, i int) time.Duration {
 const (
 	styleBold  = "\x1b[1m"
 	styleDim   = "\x1b[2m"
-	styleBlink = "\x1b[5m" // SGR 5 slow blink — supported by ghostty/kitty/xterm
 	styleReset = term.Reset
 
 	// Cyberpunk palette (xterm-256 indices).
 	colYellow  = "\x1b[38;5;226m" // primary accent — borders, brackets, highlights
 	colCyan    = "\x1b[38;5;51m"  // secondary accent — sections, status footer
 	colGreen   = "\x1b[38;5;46m"  // idle indicator LED
-	colRed     = "\x1b[38;5;196m" // not-started indicator
 	colMagenta = "\x1b[38;5;201m" // danger — errors, permanent-delete confirms
 	colDim     = "\x1b[38;5;245m" // muted text — hints, paths, helper labels
 )
@@ -97,97 +95,53 @@ func section(name string) string {
 	return colCyan + "::" + name + styleReset
 }
 
-// indicatorStrip is the six-dot status group at the top right of every
-// browse screen. Each ● represents one pipeline stage with a 2-letter
-// label printed inline:
-//
-//	sc = SCAN      filesystem walk
-//	tf = TH-FF     ffmpeg thumbnail jpgs (any bucket)
-//	te = TILE-ENC  kitty tile encode (any bucket × cell box)
-//	gl = GIF-LO    5-frame gif ffmpeg (directory-wide via bg-cache)
-//	ae = ANIM-ENC  kitty anim encode (lo + hi, cursor cell)
-//	gh = GIF-HI    10-frame gif ffmpeg (cursor cell on demand)
-//
-// Color semantics per dot:
-//   - red                 = nothing has happened yet for this stage
-//   - yellow + ANSI blink = at least one job is queued or running
-//   - green               = no jobs queued or running AND at least one
-//                           job has completed → "done for now"
-//
-// SGR 5 (slow blink) is delegated to the terminal so we don't have to
-// re-render every ~500 ms — keeps the per-tick render gating from the
-// previous CPU optimisation effective.
-func (a *App) indicatorStrip() string {
-	scan := ledRed
-	if a.loading {
-		scan = ledYellow
-	} else if len(a.files) > 0 {
-		scan = ledGreen
-	}
+// colRed is xterm-256 #196 (bright red). Used for "not started yet"
+// indicators, distinct from the cyberpunk magenta error tone.
+const colRed = "\x1b[38;5;196m"
 
-	thumbFF, tileEnc, gifLo, animEnc, gifHi := ledRed, ledRed, ledRed, ledRed, ledRed
+// indicatorStrip is the tri-dot status group that lives at the top
+// right of every screen. Three coloured ● bullets, no letters:
+//
+//	pos 1 = SCAN   red=not started, yellow=in progress, green=done
+//	pos 2 = THUMB  ffmpeg-thumb + tile-encode combined
+//	pos 3 = GIF    ffmpeg-gif    + anim-encode combined
+//
+// Strict semantics:
+//   - red    = nothing has happened yet for this stage
+//   - yellow = at least one job is queued or running RIGHT NOW
+//   - green  = no jobs queued or running AND at least one job has
+//              completed successfully → safe to call "done"
+func (a *App) indicatorStrip() string {
+	scanCol := colRed
+	if a.loading {
+		scanCol = colYellow
+	} else if len(a.files) > 0 {
+		scanCol = colGreen
+	}
+	thumbCol := colRed
+	gifCol := colRed
 	if a.pool != nil {
 		st := a.pool.Stats()
-		thumbFF = ledFromCounters(int64(st.ThumbFFInflight), st.ThumbFFDone)
-		tileEnc = ledFromCounters(int64(st.TileEncInflight), st.TileEncDone)
-		gifLo = ledFromCounters(int64(st.GifLoFFInflight), st.GifLoFFDone)
-		animEnc = ledFromCounters(int64(st.AnimEncInflight), st.AnimEncDone)
-		gifHi = ledFromCounters(int64(st.GifHiFFInflight), st.GifHiFFDone)
+		thumbInflight := st.ThumbFFInflight + st.TileEncInflight
+		thumbDone := st.ThumbFFDone + st.TileEncDone
+		switch {
+		case thumbInflight > 0:
+			thumbCol = colYellow
+		case thumbDone > 0:
+			thumbCol = colGreen
+		}
+		gifInflight := st.GifFFInflight + st.AnimEncInflight
+		gifDone := st.GifFFDone + st.AnimEncDone
+		switch {
+		case gifInflight > 0:
+			gifCol = colYellow
+		case gifDone > 0:
+			gifCol = colGreen
+		}
 	}
-
-	var b strings.Builder
-	writeLED(&b, "sc", scan)
-	b.WriteByte(' ')
-	writeLED(&b, "tf", thumbFF)
-	b.WriteByte(' ')
-	writeLED(&b, "te", tileEnc)
-	b.WriteByte(' ')
-	writeLED(&b, "gl", gifLo)
-	b.WriteByte(' ')
-	writeLED(&b, "ae", animEnc)
-	b.WriteByte(' ')
-	writeLED(&b, "gh", gifHi)
-	return b.String()
-}
-
-// ledState captures the three valid colours an indicator can show.
-type ledState int
-
-const (
-	ledRed ledState = iota
-	ledYellow
-	ledGreen
-)
-
-// ledFromCounters maps an (inflight, done) pair to a state per the
-// indicatorStrip semantics (yellow trumps green; green needs at least
-// one completion).
-func ledFromCounters(inflight, done int64) ledState {
-	switch {
-	case inflight > 0:
-		return ledYellow
-	case done > 0:
-		return ledGreen
-	default:
-		return ledRed
-	}
-}
-
-// writeLED writes one bullet+label pair into b with the right colour
-// and (for yellow) the ANSI blink attribute.
-func writeLED(b *strings.Builder, label string, s ledState) {
-	switch s {
-	case ledYellow:
-		b.WriteString(styleBlink)
-		b.WriteString(colYellow)
-	case ledGreen:
-		b.WriteString(colGreen)
-	default:
-		b.WriteString(colRed)
-	}
-	b.WriteString("●")
-	b.WriteString(styleReset)
-	b.WriteString(label)
+	return scanCol + "●" + styleReset + " " +
+		thumbCol + "●" + styleReset + " " +
+		gifCol + "●" + styleReset
 }
 
 // activityLine produces the one-line "what is the pool doing right
@@ -235,16 +189,14 @@ func (a *App) activityLine() string {
 }
 
 // indicatorReservedCols is how much horizontal space the renderer keeps
-// clear on row 1 for the six-dot LED strip with 2-letter labels:
-//   "●sc ●tf ●te ●gl ●ae ●gh"
-// = 6 × (1 bullet + 2 label) + 5 separators = 23 cells, plus a 2-cell
-// right safety margin so a font that draws ● slightly wider than
-// 1 cell (some fonts in ghostty do) doesn't push the rightmost dot
-// off-screen. Headers must pad only up to (a.cols -
-// indicatorReservedCols) so they don't clobber the LEDs each frame —
-// that overwrite-then-rewrite cycle was the "all LEDs flicker
-// together" symptom from C42's follow-up.
-const indicatorReservedCols = 23 + 2
+// clear on row 1 for the tri-dot LED strip. Five visible cells for the
+// LEDs themselves ("● ● ●") plus a 2-cell right safety margin so a
+// font that draws ● slightly wider than 1 cell (some fonts in ghostty
+// do) doesn't push the rightmost dot off-screen. Headers must pad
+// only up to (a.cols - indicatorReservedCols) so they don't clobber
+// the LEDs each frame — that overwrite-then-rewrite cycle was the
+// "all three LEDs flicker together" symptom.
+const indicatorReservedCols = 5 + 2
 
 // writeIndicators paints the tri-dot LED status group right-aligned on
 // the very top row (row 1). The strip occupies the rightmost
