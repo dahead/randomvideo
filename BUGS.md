@@ -1,0 +1,64 @@
+# Bug log
+
+Closed and currently-open bugs reported during the post-Stage-7
+refactor. Newest first; `commit` column is the fix.
+
+## Open
+
+| # | Bug | Status / Workaround |
+|---|-----|---------------------|
+| O1 | **Idle re-encode at higher quality** is missing. After the user has scrolled past a cell once, its sub-bucket still stays on screen until the user revisits or scrolls — there's no idle background pass that walks the directory and pushes every cell up the quality ladder. | DoD-relevant; tracked in `TODO.md`. |
+| O2 | **Konsole 25.04+ kitty-graphics path** never actually verified live. | The detect query reaches the terminal; no smoke test exists. |
+| O3 | **Cyberpunk look on the grid cells** itself is missing — borders / selected-cell invert / double-line frame. | Visual polish only. |
+| O4 | **`grid_zoom` config field** is no longer read by the renderer (cell height derives from `grid_rows`). Field still parsed for backwards compat. | Documented; cleanup planned. |
+| O5 | **`openManager()`** is orphan code (F6 took its slot for GIF toggle). | No user-visible effect; cleanup or re-expose via overlay TBD. |
+| O6 | **No unit tests** for pool dedup, pool priority order, cache eviction, emittedCells ladder. | APC parser has 4 regression tests; rest is replay-covered only. |
+
+## Closed
+
+| # | Bug | Fix commit |
+|---|-----|------------|
+| C1 | Indicator off-by-one — third LED dot was off the screen edge | `5585462` |
+| C2 | LEDs grün ohne Inhalt: `Done > 0` statt `Inflight == 0 && Done > 0` | (Pre-`5585462`) |
+| C3 | Header shows `4x` statically; `Ctrl+=` had no effect | `91370a2` |
+| C4 | Grid columns and rows could not be tuned independently | `91370a2` (Shift+L/R, Shift+U/D) |
+| C5 | Initial flicker — auto-allocated kitty image IDs stacked placements | `5585462` (path-stable image IDs) |
+| C6 | Grid zoom changing on its own (1x1 → 2x2 → 1x1, no keypress) — kitty graphics responses parsed as `=` keystrokes | `5d69cfe` (parser learns APC/OSC/DCS) |
+| C7 | Thumb went black while GIF transcoded — tile + anim had different kitty IDs, kitty stacked them | `df85267` (shared image id from source path) |
+| C8 | Hotkey conflicts with terminal font-zoom (`Ctrl++`, `Ctrl+-`) | `5d69cfe` (zoom moved to F2 / F12) |
+| C9 | Overlay was painted under thumbnails — `KittyDeleteAll` only cleared placements, not image storage | `5e25ea5` (`d=A` modifier) |
+| C10 | Indicator semantics vermischte Thumb + Anim into one `ENC` LED | `3ac5b1e` (per-kind counters) |
+| C11 | GIF size was unbounded — `-fs` flag is ignored by the GIF encoder | `3ac5b1e` (per-file limit dropped, disk cache cap added) |
+| C12 | Activity strip overdrew old text and used a yellow accent | `3ac5b1e` (`ESC[2K` clear + dim grey + spacer row) |
+| C13 | Identity strip "<<NCPD>> // RANDOMVIDEO // [STATE]" was redundant with LEDs | `3ac5b1e` (removed) |
+| C14 | Disk cache had no cap | `3ac5b1e` (cfg.ThumbCacheGB / GifCacheGB, 30 s eviction goroutine) |
+| C15 | No quality progression — single fixed bucket from the start | `7f608df` (sub → optimal → animation ladder) |
+| C16 | No `--help`, no `--config`, no `--clear-history` | `5e25ea5` |
+| C17 | LED indicators tracked only the visible+ahead window, not the directory | `3cd9658` (per-source counters in pool, background cache pass schedules entire directory) |
+| C18 | Grid navigation scrolled row-by-row → re-emit + flicker on every move | `3cd9658` (true paged navigation) |
+| C19 | New config fields read as zero on upgrade (e.g. `gif_enabled` was `false` after schema bump) | `3cd9658` (forward-migration: re-decode raw JSON to detect missing keys) |
+| C20 | `loading=true` forever — `scan_done` channel was only `close()`d (never `send`), the `if ok` guard never fired | `81920d7` |
+| C21 | Encoder race with half-written GIF — 72 % EOF failure rate | `81920d7` (transient-EOF skip) |
+| C22 | Pool flooded with 800 no-op jobs/s on warm cache — early-return still went through full schedule | `e47ab6b` (Pool.Request stat-skips before LoadOrStore) |
+| C23 | `ClearScreen` + full kitty re-emit every render → flicker | `e47ab6b` (incremental render, per-cell emit tracking) |
+| C24 | rasterm.IsKittyCapable env-var detection missed kitty under tmux / sudo / Konsole | `44d1fe5` (`term.QueryKittyGraphics` protocol probe) |
+| C25 | `Ctrl+C` did nothing in raw mode — `term.MakeRaw` clears `ISIG` | `73539f9` (`enableSigInt` post-MakeRaw) |
+| C26 | Hotkeys included plain letters / symbols (`q`, `r`, `s`, `o`, `h`, `/`, `?`) which collided with the filter input | `73539f9` (F-keys + Shift+arrow only) |
+| C27 | F-key sort / random / shuffle / sort were missing from the documented set | `73539f9` |
+| C28 | Pool pri was strictly FIFO — visible cells waited behind look-ahead | `73539f9` (per-stage priority queues, visible drains first) |
+| C29 | UI loop blocked render every scan result → pump back-pressure froze input | `99d4183` (ticker-based render at 30 fps, scan results drained in batches) |
+| C30 | Build was Windows-capable but app is Linux-only — broken `SIGWINCH` reference | `7bc40ad` (Windows files removed, ISIG path) |
+| C31 | UI goroutine did GIF decoding + composition + zlib + base64 → seconds-long blocks | `7bc40ad` (encoder pool with separate semaphores; UI emits cached strings only) |
+| C32 | First-render `カタカナ` status footer rendered as backslashes (no CJK glyph in user's font) | `56f971d` (ASCII `<<NCPD>>`; later removed entirely in `3ac5b1e`) |
+| C33 | F1 had a separate `modeHelp` that duplicated the overlay | `56f971d` (F1 = overlay; modeHelp removed) |
+
+## Test infrastructure shipped along the way
+
+- `--selftest <root>` — full pipeline (scan + ffmpeg + encode) without TTY (`56f971d`).
+- `--headless [--wait-cache]` — scan + optional cache phase, exit (`574e766`).
+- `--replay --script <file>` — real `App.loop` with virtual TTY, scriptable keystrokes (`81920d7`).
+- NDJSON logger with lifecycle + heartbeat + key/render diagnostic events (`574e766`, `56f971d`, `df85267`).
+
+These three modes plus the per-stage NDJSON events are what made
+post-mortem debugging possible without re-instrumenting the binary
+between user runs.
