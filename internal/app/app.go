@@ -61,18 +61,30 @@ func Run(rootPath string, cfg config.AppConfig) error {
 	)
 
 	// Detect the terminal's inline-image protocol BEFORE starting the
-	// input pump. rasterm.IsKittyCapable / IsItermCapable / IsSixelCapable
-	// query the TTY and read the response bytes directly; if the pump is
-	// already draining stdin, those bytes never reach rasterm and detect
-	// silently returns ProtoNone — at which point the grid view falls
-	// back to text tiles and no thumbnails render.
-	proto, derr := hd.Detect()
-	hdSt.protocol = proto
-	hdSt.detectErr = derr
-	hdSt.detected = true
+	// input pump. We try the protocol-level kitty graphics query first
+	// (works in any kitty-capable terminal regardless of env vars or
+	// tmux/sudo passthrough). Only on negative response do we fall back
+	// to rasterm's env-var detection — that catches iTerm2 and sixel
+	// emulators which can't be probed the same way.
+	detectVia := "none"
+	if term.QueryKittyGraphics(t.In(), t) {
+		hdSt.protocol = hd.ProtoKitty
+		hdSt.detectErr = nil
+		hdSt.detected = true
+		detectVia = "query"
+	} else {
+		proto, derr := hd.Detect()
+		hdSt.protocol = proto
+		hdSt.detectErr = derr
+		hdSt.detected = true
+		if derr == nil {
+			detectVia = "env"
+		}
+	}
 	logger.Event("hd_detect",
-		logger.F("protocol", proto.String()),
-		logger.F("error", errStr(derr)),
+		logger.F("protocol", hdSt.protocol.String()),
+		logger.F("via", detectVia),
+		logger.F("error", errStr(hdSt.detectErr)),
 	)
 
 	a := &App{
