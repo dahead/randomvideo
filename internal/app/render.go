@@ -653,6 +653,23 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	// the per-cell loop on this same frame.
 	a.imgReadySeen = a.imgReadySeq.Load()
 
+	// Single-cursor animation policy: only the cell under the cursor
+	// runs a gif. When the cursor moves off a cell we tear down its
+	// animation state and force a re-emit at static-tile quality so
+	// the per-path kitty image-id is overwritten with a still frame.
+	// Without the emittedCells reset the renderer would see "current
+	// quality is qAnimLo/Hi, no upgrade available, do nothing" and
+	// the last anim frame would freeze on screen indefinitely.
+	if a.lastCursor != a.cursor {
+		if a.animState != nil {
+			delete(a.animState, a.lastCursor)
+		}
+		if a.emittedCells != nil {
+			delete(a.emittedCells, a.lastCursor)
+		}
+		a.lastCursor = a.cursor
+	}
+
 	now := time.Now()
 	startY := 4
 	for r := 0; r < rows; r++ {
@@ -695,16 +712,19 @@ func (a *App) renderGridHD(b *strings.Builder) {
 				current := a.emittedCells[idx]
 				cc, cr := uint32(cellW-1), uint32(imgRows)
 
-				// Two-stage anim probe: prefer hi (smoother) when it's
-				// already cached, fall back to lo otherwise. Both are
-				// scheduled by scheduleVisibleAndAhead; here we just
-				// pick the best available bundle. When hi arrives later
-				// the bundle pointer flips and animState resets to the
-				// hi pipeline's frame 0 (in-place replace via shared
-				// kitty image id — no flicker).
+				// Single-cursor animation: the gif probe only runs for
+				// the cell the user is currently focused on. Every
+				// other visible cell stays as a static tile, even if
+				// its gif happens to be cached — emitting 16 parallel
+				// gifs costs ~30 fps × 16 cells of TTY bandwidth and
+				// burned the user's CPU for no real benefit. Two-stage
+				// hi/lo ladder still applies for the cursor cell:
+				// prefer hi (smoother) when cached, fall back to lo,
+				// schedule the missing one in scheduleVisibleAndAhead.
 				var anim *hd.AnimFrames
 				animQ := qAnimLo
-				if a.cfg.GifEnabled && a.isVideo(f.Path) {
+				isCursor := idx == a.cursor
+				if isCursor && a.cfg.GifEnabled && a.isVideo(f.Path) {
 					if a.cfg.GifHiEnabled {
 						if hi := a.pool.KittyAnim(f.Path, bucket, a.cfg.GifMaxFramesHi, cc, cr, genqueue.PriVisible); hi != nil {
 							anim = hi
@@ -859,15 +879,18 @@ func scanPulse(count int) string {
 //   1. Sub-bucket (240px) thumbnails for every visible cell at
 //      PriVisible — the "fast first paint" wave. These show up
 //      almost immediately so the screen isn't blank.
-//   2. Optimal-bucket thumbnails for visible cells at PriAhead — the
-//      display-quality upgrade. Drains after wave 1.
-//   3. Optimal-bucket thumbnails AND gif previews for the look-ahead
-//      range at PriAhead, so scrolling further doesn't show empty
-//      cells.
+//   2. Optimal-bucket thumbnails for visible cells at PriVisible —
+//      display-quality stills for the whole viewport. Drains after
+//      wave 1 inside Q0.
+//   3. Gif (lo + hi) for the cursor cell ONLY at PriVisible. Per
+//      the single-cursor animation policy, only the focused cell
+//      runs an animation; non-cursor visible cells stay as static
+//      tiles. Pre-warming gifs for cells the user might never look
+//      at would burn ffmpeg + tty bandwidth and reproduce the
+//      ~50% idle CPU we just fixed.
+//   4. Look-ahead range at PriAhead — thumbs only.
 //
-// Pool dedup means re-issuing every render is cheap. The look-ahead
-// can include up to two viewports above and below the current scroll
-// position.
+// Pool dedup means re-issuing every render is cheap.
 func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket, cellCols, cellRows int) {
 	if a.pool == nil {
 		return
@@ -901,14 +924,19 @@ func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket, 
 	for i := visStart; i < visEnd; i++ {
 		a.scheduleSub(a.files[i].Path, subW, cc, cr)
 	}
-	// Wave 2 — viewport optimal thumb + gif: full display quality
-	// AND animation for cells the user is looking at, still at
-	// PriVisible. Workers will finish these before any look-ahead.
+	// Wave 2 — viewport optimal thumbs at PriVisible. Display
+	// quality stills for every visible cell.
 	for i := visStart; i < visEnd; i++ {
-		a.scheduleOptimalVisible(a.files[i].Path, bucket, cc, cr)
+		a.scheduleOptimalThumbVisible(a.files[i].Path, bucket, cc, cr)
 	}
-	// Wave 3 — look-ahead range at PriAhead. Catches up only once the
-	// viewport has both stills AND gifs.
+	// Wave 3 — gif (lo + hi) ONLY for the cursor cell. The cell the
+	// user is currently focused on is the single source of animation
+	// on screen.
+	if a.cursor >= visStart && a.cursor < visEnd {
+		a.scheduleCursorGif(a.files[a.cursor].Path, bucket, cc, cr)
+	}
+	// Wave 4 — look-ahead range at PriAhead. Thumbs only — no
+	// gifs, since look-ahead cells aren't the cursor either.
 	for i := ahdStart; i < ahdEnd; i++ {
 		if i >= visStart && i < visEnd {
 			continue
@@ -923,42 +951,43 @@ func (a *App) scheduleSub(path string, subW int, cc, cr uint32) {
 	_ = a.pool.KittyTile(path, subW, cc, cr, genqueue.PriVisible)
 }
 
-// scheduleOptimalVisible queues the display-quality still and the gif
-// for a cell that's actually inside the user's viewport. Both go to
-// PriVisible — the pool's queue ordering puts them ahead of any
-// look-ahead or background work, so the user sees the animation in
-// the cells they're looking at before workers get to ahead/background.
-//
-// GIF is two-staged when GifHiEnabled: lo (5 frames) is requested first
-// so it leads the FIFO inside Q1 and reaches the viewport quickly;
-// hi (10 frames) follows in the same queue. The renderer's emit loop
-// prefers hi when both are cached — re-transmission with the shared
-// kitty image id swaps the displayed frames in place.
-func (a *App) scheduleOptimalVisible(path string, bucket int, cc, cr uint32) {
+// scheduleOptimalThumbVisible queues the display-quality still for a
+// visible cell at PriVisible. Per the single-cursor animation policy
+// it does NOT touch gifs — those are handled by scheduleCursorGif for
+// the focused cell only.
+func (a *App) scheduleOptimalThumbVisible(path string, bucket int, cc, cr uint32) {
 	a.pool.Request(path, genqueue.KindThumb, bucket, 0, genqueue.PriVisible)
 	_ = a.pool.KittyTile(path, bucket, cc, cr, genqueue.PriVisible)
-	if a.cfg.GifEnabled && a.isVideo(path) {
-		a.pool.Request(path, genqueue.KindGif, bucket, a.cfg.GifMaxFrames, genqueue.PriVisible)
-		_ = a.pool.KittyAnim(path, bucket, a.cfg.GifMaxFrames, cc, cr, genqueue.PriVisible)
-		if a.cfg.GifHiEnabled {
-			a.pool.Request(path, genqueue.KindGif, bucket, a.cfg.GifMaxFramesHi, genqueue.PriVisible)
-			_ = a.pool.KittyAnim(path, bucket, a.cfg.GifMaxFramesHi, cc, cr, genqueue.PriVisible)
-		}
+}
+
+// scheduleCursorGif queues both gif stages for the single cell the
+// user is currently focused on. Lo (5 frames) is requested first so
+// it leads the FIFO inside Q1 and the cursor sees movement quickly;
+// hi (10 frames) follows in the same queue and replaces lo in place
+// once it lands. When the cursor moves, the new cell calls this and
+// the previous cell stops getting re-requested — its already-encoded
+// gif stays in the LRU and on disk so a quick back-and-forth is
+// instant on the second visit.
+func (a *App) scheduleCursorGif(path string, bucket int, cc, cr uint32) {
+	if !a.cfg.GifEnabled || !a.isVideo(path) {
+		return
+	}
+	a.pool.Request(path, genqueue.KindGif, bucket, a.cfg.GifMaxFrames, genqueue.PriVisible)
+	_ = a.pool.KittyAnim(path, bucket, a.cfg.GifMaxFrames, cc, cr, genqueue.PriVisible)
+	if a.cfg.GifHiEnabled {
+		a.pool.Request(path, genqueue.KindGif, bucket, a.cfg.GifMaxFramesHi, genqueue.PriVisible)
+		_ = a.pool.KittyAnim(path, bucket, a.cfg.GifMaxFramesHi, cc, cr, genqueue.PriVisible)
 	}
 }
 
-// scheduleOptimalAhead is the look-ahead variant — same work, lower
-// priority. Workers only pick these up after every viewport-priority
-// queue has drained. Look-ahead never pre-warms hi (only lo) — paying
-// the 10-frame transcode for cells the user may scroll past would
-// burn ffmpeg budget that belongs to the next viewport.
+// scheduleOptimalAhead is the look-ahead variant — thumbs only at
+// PriAhead. No gifs are pre-warmed for look-ahead either, for the
+// same reason scheduleOptimalThumbVisible doesn't: only the cursor
+// cell ever animates, and it's not in the look-ahead range by
+// definition.
 func (a *App) scheduleOptimalAhead(path string, bucket int, cc, cr uint32) {
 	a.pool.Request(path, genqueue.KindThumb, bucket, 0, genqueue.PriAhead)
 	_ = a.pool.KittyTile(path, bucket, cc, cr, genqueue.PriAhead)
-	if a.cfg.GifEnabled && a.isVideo(path) {
-		a.pool.Request(path, genqueue.KindGif, bucket, a.cfg.GifMaxFrames, genqueue.PriAhead)
-		_ = a.pool.KittyAnim(path, bucket, a.cfg.GifMaxFrames, cc, cr, genqueue.PriAhead)
-	}
 }
 
 // scrollStart returns the topmost visible grid row so that cursorRow is

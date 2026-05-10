@@ -174,6 +174,7 @@ type App struct {
 	lastCols      int
 	lastRows      int
 	lastFilesV    int
+	lastCursor    int         // file-index that owned the running gif on last paint
 	emittedLayout string      // current layoutKey emittedCells is valid for
 	emittedCells  map[int]int // file-index → quality level
 
