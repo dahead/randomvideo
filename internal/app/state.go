@@ -34,11 +34,13 @@ const (
 
 const (
 	defaultGridCols = 4
+	defaultGridRows = 4
 	maxGridCols     = 12
-	// minGridCols is 1 so the user can zoom in until a single thumbnail
-	// fills the viewport (square cell, full screen). Useful for the
-	// "show me this one image at the largest size that fits" gesture.
+	maxGridRows     = 12
+	// min is 1 in both dimensions so the user can zoom into a single
+	// thumbnail filling the viewport (1×1 grid).
 	minGridCols = 1
+	minGridRows = 1
 )
 
 // Item is a single media file the user can navigate to.
@@ -65,6 +67,7 @@ type App struct {
 	cursor     int
 	listOffset int
 	gridCols   int
+	gridRows   int
 
 	searchInput     string
 	searchCursorPos int

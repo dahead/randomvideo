@@ -292,26 +292,30 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	case "shift+delete":
 		a.requestDelete(true)
 		return false
-	// Grid density (Ctrl + plus/minus, mirrored on Ctrl + Up/Down for
-	// terminals that don't distinguish Ctrl+Plus from Ctrl+=). Plus
-	// shrinks the grid → fewer columns → bigger cells → more "zoomed
-	// in"; Minus widens the grid. At gridCols=1 a single thumbnail
-	// fills the viewport.
-	case "ctrl++", "ctrl+=", "ctrl+up":
+	// Grid zoom — symmetric: shrinks/grows BOTH columns and rows so the
+	// user can dial the cell size up or down with one keypress. Most
+	// terminals strip the Ctrl modifier from Ctrl+Plus/Ctrl+Minus and
+	// just deliver the bare '=' or '-' byte, so we bind those plain
+	// keys directly. '+' is included for layouts where Shift gets
+	// through (e.g. some Linux/wayland combos).
+	case "=", "+", "ctrl++", "ctrl+=":
 		a.gridZoomIn()
 		return false
-	case "ctrl+-", "ctrl+_", "ctrl+down":
+	case "-", "ctrl+-", "ctrl+_":
 		a.gridZoomOut()
 		return false
-	// Shift+Left/Right is the asymmetric column control: it changes
-	// columns directly without semantic flip (left = fewer, right =
-	// more), exactly mirroring Ctrl+Plus / Ctrl+Minus but bound to a
-	// pair of keys some users find more intuitive.
+	// Asymmetric controls — change one dimension at a time.
 	case "shift+left":
-		a.gridZoomIn()
+		a.gridDecrCols()
 		return false
 	case "shift+right":
-		a.gridZoomOut()
+		a.gridIncrCols()
+		return false
+	case "shift+up":
+		a.gridDecrRows()
+		return false
+	case "shift+down":
+		a.gridIncrRows()
 		return false
 	}
 
@@ -322,31 +326,87 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	return a.handleGridNav(e)
 }
 
-// gridZoomIn shrinks the grid: one fewer column, bigger cells. At
-// minGridCols a single thumbnail fills the screen.
+// gridZoomIn shrinks the grid in both dimensions: cells get bigger.
+// At gridCols=1, gridRows=1 a single thumbnail fills the viewport.
 func (a *App) gridZoomIn() {
+	changed := false
+	if a.gridCols > minGridCols {
+		a.gridCols--
+		changed = true
+	}
+	if a.gridRows > minGridRows {
+		a.gridRows--
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	a.invalidateGrid()
+	logger.Event("grid_zoom",
+		logger.F("direction", "in"),
+		logger.F("grid_cols", a.gridCols),
+		logger.F("grid_rows", a.gridRows),
+	)
+}
+
+// gridZoomOut widens the grid in both dimensions: cells get smaller.
+func (a *App) gridZoomOut() {
+	changed := false
+	if a.gridCols < maxGridCols {
+		a.gridCols++
+		changed = true
+	}
+	if a.gridRows < maxGridRows {
+		a.gridRows++
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	a.invalidateGrid()
+	logger.Event("grid_zoom",
+		logger.F("direction", "out"),
+		logger.F("grid_cols", a.gridCols),
+		logger.F("grid_rows", a.gridRows),
+	)
+}
+
+// gridDecrCols / gridIncrCols / gridDecrRows / gridIncrRows are the
+// asymmetric, single-dimension controls bound to Shift+Arrow keys.
+func (a *App) gridDecrCols() {
 	if a.gridCols <= minGridCols {
 		return
 	}
 	a.gridCols--
 	a.invalidateGrid()
-	logger.Event("grid_zoom",
-		logger.F("direction", "in"),
-		logger.F("grid_cols", a.gridCols),
-	)
+	logger.Event("grid_dim", logger.F("dim", "cols"), logger.F("delta", -1), logger.F("grid_cols", a.gridCols))
 }
 
-// gridZoomOut widens the grid: one more column, smaller cells.
-func (a *App) gridZoomOut() {
+func (a *App) gridIncrCols() {
 	if a.gridCols >= maxGridCols {
 		return
 	}
 	a.gridCols++
 	a.invalidateGrid()
-	logger.Event("grid_zoom",
-		logger.F("direction", "out"),
-		logger.F("grid_cols", a.gridCols),
-	)
+	logger.Event("grid_dim", logger.F("dim", "cols"), logger.F("delta", +1), logger.F("grid_cols", a.gridCols))
+}
+
+func (a *App) gridDecrRows() {
+	if a.gridRows <= minGridRows {
+		return
+	}
+	a.gridRows--
+	a.invalidateGrid()
+	logger.Event("grid_dim", logger.F("dim", "rows"), logger.F("delta", -1), logger.F("grid_rows", a.gridRows))
+}
+
+func (a *App) gridIncrRows() {
+	if a.gridRows >= maxGridRows {
+		return
+	}
+	a.gridRows++
+	a.invalidateGrid()
+	logger.Event("grid_dim", logger.F("dim", "rows"), logger.F("delta", +1), logger.F("grid_rows", a.gridRows))
 }
 
 func (a *App) handleListNav(e term.KeyEvent) bool {

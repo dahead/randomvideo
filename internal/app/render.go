@@ -375,8 +375,9 @@ func listFooterHint() string {
 		hk("F10") + dimStyle(":shuffle  ") +
 		hk("F11") + dimStyle(":sort  ") +
 		hk("TAB") + dimStyle(":grid  ") +
-		hk("^+/-") + dimStyle(":zoom  ") +
-		hk("^L/R") + dimStyle(":cols  ") +
+		hk("+/-") + dimStyle(":zoom  ") +
+		hk("S+L/R") + dimStyle(":cols  ") +
+		hk("S+U/D") + dimStyle(":rows  ") +
 		hk("^C") + dimStyle(":quit")
 }
 
@@ -497,27 +498,28 @@ func (a *App) renderGridHD(b *strings.Builder) {
 		cellW = 6
 	}
 
-	// Cells aim square in pixels: imgRows * cellPxH ≈ (cellW-1) * cellPxW.
-	// As gridCols shrinks, cellW grows, so imgRows scales up — at
-	// gridCols=1 a single thumbnail occupies the full viewport.
+	// Cell height is driven by gridRows directly: divide the available
+	// vertical space by the requested row count. At gridRows=1 the
+	// single image takes the full viewport height.
 	availableRows := a.rows - 3 - reservedBottomRows
-	wantImgRows := (cellW - 1) * a.cellPxW / a.cellPxH
-	if wantImgRows < 2 {
-		wantImgRows = 2
+	if availableRows < 3 {
+		availableRows = 3
 	}
-	maxImgRows := availableRows - labelRows - gapRows
-	if wantImgRows > maxImgRows {
-		wantImgRows = maxImgRows
+	cellRowH := availableRows / a.gridRows
+	if cellRowH < 3 { // need at least 1 image row + label + gap
+		cellRowH = 3
 	}
-	if wantImgRows < 1 {
-		wantImgRows = 1
+	imgRows := cellRowH - labelRows - gapRows
+	if imgRows < 1 {
+		imgRows = 1
 	}
-	imgRows := wantImgRows
-	cellRowH := imgRows + labelRows + gapRows
 
 	rows := availableRows / cellRowH
 	if rows < 1 {
 		rows = 1
+	}
+	if rows > a.gridRows {
+		rows = a.gridRows
 	}
 
 	cursorRow := a.cursor / a.gridCols
@@ -614,8 +616,8 @@ func (a *App) renderGridHD(b *strings.Builder) {
 }
 
 func (a *App) writeGridHeader(b *strings.Builder) {
-	header := fmt.Sprintf("%s %dx  [%d/%d]  %s %s",
-		accentB("GRID"), a.gridCols, a.cursor+1, max(len(a.files), 0),
+	header := fmt.Sprintf("%s %dx%d  [%d/%d]  %s %s",
+		accentB("GRID"), a.gridCols, a.gridRows, a.cursor+1, max(len(a.files), 0),
 		section("sort"), cyanS(sortLabel(a.sortMode)),
 	)
 	if a.inlineHDEnabled() {
@@ -1045,8 +1047,9 @@ func shortcutTable() [][2]string {
 		{"F9", "Open a random file"},
 		{"F10", "Shuffle file list"},
 		{"F11", "Cycle sort: name/modified asc/desc"},
-		{"^+/^-", "Zoom in / out (cell row height)"},
-		{"^L/^R", "Decrease / increase grid columns"},
+		{"+ / -", "Zoom grid in / out (both dims)"},
+		{"S+L/R", "Decrease / increase grid columns"},
+		{"S+U/D", "Decrease / increase grid rows"},
 		{"ESC", "Back to filter / close modal"},
 		{"^C", "Quit (always works, even on a stuck UI)"},
 	}

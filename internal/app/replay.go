@@ -94,6 +94,7 @@ func RunReplay(rootPath, scriptPath string, timeout time.Duration, cfg config.Ap
 		cols:     120,
 		rows:     40,
 		gridCols: defaultGridCols,
+		gridRows: defaultGridRows,
 		gridZoom: cfg.GridZoom,
 		cellPxW:  8,
 		cellPxH:  16,
@@ -271,6 +272,14 @@ func keySequence(name string) (string, bool) {
 		return "\x1b[1;5C", true
 	case "ctrl+left":
 		return "\x1b[1;5D", true
+	case "shift+up":
+		return "\x1b[1;2A", true
+	case "shift+down":
+		return "\x1b[1;2B", true
+	case "shift+right":
+		return "\x1b[1;2C", true
+	case "shift+left":
+		return "\x1b[1;2D", true
 	case "f1":
 		return "\x1bOP", true
 	case "f2":

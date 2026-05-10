@@ -121,6 +121,7 @@ func Run(rootPath string, cfg config.AppConfig) error {
 		cols:     cols,
 		rows:     rows,
 		gridCols: defaultGridCols,
+		gridRows: defaultGridRows,
 		gridZoom: cfg.GridZoom,
 		cellPxW:  pxW,
 		cellPxH:  pxH,
