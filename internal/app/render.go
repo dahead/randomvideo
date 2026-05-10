@@ -160,10 +160,15 @@ func (a *App) activityLine() string {
 
 // writeIndicators paints the tri-dot LED status group right-aligned on
 // the very top row (row 1), past the existing header text.
+//
+// Off-by-one note: terminal columns are 1-based, so a w-wide string
+// flush to the right edge starts at col = a.cols - w + 1, not a.cols
+// - w (which would leave the rightmost cell blank and look like the
+// last LED is missing).
 func (a *App) writeIndicators(b *strings.Builder) {
 	leds := a.indicatorStrip()
 	w := term.VisibleWidth(leds)
-	col := a.cols - w
+	col := a.cols - w + 1
 	if col < 1 {
 		col = 1
 	}
@@ -486,25 +491,33 @@ func (a *App) renderGridHD(b *strings.Builder) {
 
 	const labelRows = 1
 	const gapRows = 1
-	imgRows := a.gridZoom
-	if imgRows < 1 {
-		imgRows = config.DefaultGridZoom
-	}
-	cellRowH := imgRows + labelRows + gapRows
-
-	rows := (a.rows - 3 - reservedBottomRows) / cellRowH
-	if rows < 1 {
-		rows = 1
-		imgRows = a.rows - 3 - reservedBottomRows - labelRows - gapRows
-		if imgRows < 1 {
-			imgRows = 1
-		}
-		cellRowH = imgRows + labelRows + gapRows
-	}
 
 	cellW := a.cols / a.gridCols
 	if cellW < 6 {
 		cellW = 6
+	}
+
+	// Cells aim square in pixels: imgRows * cellPxH ≈ (cellW-1) * cellPxW.
+	// As gridCols shrinks, cellW grows, so imgRows scales up — at
+	// gridCols=1 a single thumbnail occupies the full viewport.
+	availableRows := a.rows - 3 - reservedBottomRows
+	wantImgRows := (cellW - 1) * a.cellPxW / a.cellPxH
+	if wantImgRows < 2 {
+		wantImgRows = 2
+	}
+	maxImgRows := availableRows - labelRows - gapRows
+	if wantImgRows > maxImgRows {
+		wantImgRows = maxImgRows
+	}
+	if wantImgRows < 1 {
+		wantImgRows = 1
+	}
+	imgRows := wantImgRows
+	cellRowH := imgRows + labelRows + gapRows
+
+	rows := availableRows / cellRowH
+	if rows < 1 {
+		rows = 1
 	}
 
 	cursorRow := a.cursor / a.gridCols

@@ -292,26 +292,26 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	case "shift+delete":
 		a.requestDelete(true)
 		return false
-	// Zoom: Ctrl + plus/minus (key next to 0 on most keyboards). Modifier-
-	// arrow combos are kept as a portable fallback because not every
-	// terminal sends a distinguishable code for Ctrl+Plus.
+	// Grid density (Ctrl + plus/minus, mirrored on Ctrl + Up/Down for
+	// terminals that don't distinguish Ctrl+Plus from Ctrl+=). Plus
+	// shrinks the grid → fewer columns → bigger cells → more "zoomed
+	// in"; Minus widens the grid. At gridCols=1 a single thumbnail
+	// fills the viewport.
 	case "ctrl++", "ctrl+=", "ctrl+up":
-		a.bumpZoom(+1)
+		a.gridZoomIn()
 		return false
 	case "ctrl+-", "ctrl+_", "ctrl+down":
-		a.bumpZoom(-1)
+		a.gridZoomOut()
 		return false
-	case "ctrl+right":
-		if a.gridCols < maxGridCols {
-			a.gridCols++
-			a.invalidateGrid()
-		}
+	// Shift+Left/Right is the asymmetric column control: it changes
+	// columns directly without semantic flip (left = fewer, right =
+	// more), exactly mirroring Ctrl+Plus / Ctrl+Minus but bound to a
+	// pair of keys some users find more intuitive.
+	case "shift+left":
+		a.gridZoomIn()
 		return false
-	case "ctrl+left":
-		if a.gridCols > minGridCols {
-			a.gridCols--
-			a.invalidateGrid()
-		}
+	case "shift+right":
+		a.gridZoomOut()
 		return false
 	}
 
@@ -322,38 +322,31 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	return a.handleGridNav(e)
 }
 
-// bumpZoom shifts gridZoom by direction (+1 / -1) along config.GridZoomSteps
-// and persists the new value to AppConfig so the zoom level survives
-// restarts. Invalidates the cached grid so the next render re-emits images
-// at the new size bucket.
-func (a *App) bumpZoom(direction int) {
-	steps := config.GridZoomSteps
-	cur := a.gridZoom
-	idx := -1
-	for i, s := range steps {
-		if s == cur {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		idx = 1 // default position roughly mid-range
-	}
-	idx += direction
-	if idx < 0 {
-		idx = 0
-	}
-	if idx >= len(steps) {
-		idx = len(steps) - 1
-	}
-	if steps[idx] == a.gridZoom {
+// gridZoomIn shrinks the grid: one fewer column, bigger cells. At
+// minGridCols a single thumbnail fills the screen.
+func (a *App) gridZoomIn() {
+	if a.gridCols <= minGridCols {
 		return
 	}
-	a.gridZoom = steps[idx]
-	a.cfg.GridZoom = a.gridZoom
-	config.Save(a.cfg)
+	a.gridCols--
 	a.invalidateGrid()
-	logger.Logf("zoom: cell rows -> %d", a.gridZoom)
+	logger.Event("grid_zoom",
+		logger.F("direction", "in"),
+		logger.F("grid_cols", a.gridCols),
+	)
+}
+
+// gridZoomOut widens the grid: one more column, smaller cells.
+func (a *App) gridZoomOut() {
+	if a.gridCols >= maxGridCols {
+		return
+	}
+	a.gridCols++
+	a.invalidateGrid()
+	logger.Event("grid_zoom",
+		logger.F("direction", "out"),
+		logger.F("grid_cols", a.gridCols),
+	)
 }
 
 func (a *App) handleListNav(e term.KeyEvent) bool {

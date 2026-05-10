@@ -35,7 +35,10 @@ const (
 const (
 	defaultGridCols = 4
 	maxGridCols     = 12
-	minGridCols     = 1
+	// minGridCols is 1 so the user can zoom in until a single thumbnail
+	// fills the viewport (square cell, full screen). Useful for the
+	// "show me this one image at the largest size that fits" gesture.
+	minGridCols = 1
 )
 
 // Item is a single media file the user can navigate to.

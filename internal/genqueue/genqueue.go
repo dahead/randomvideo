@@ -591,7 +591,11 @@ func (p *Pool) runEncode(j encJob) {
 			logger.Error("kitty tile load", err, logger.F("path", j.fsPath))
 			return
 		}
-		enc, err := hd.EncodeKitty(img, j.tileK.cellCols, j.tileK.cellRows)
+		// Stable image id derived from the on-disk path: re-transmitting
+		// with the same i= replaces the kitty image in place instead
+		// of stacking a new placement on top of the old one. Cuts the
+		// flicker when the renderer re-emits a cell.
+		enc, err := hd.EncodeKitty(img, j.tileK.cellCols, j.tileK.cellRows, gifKittyID(j.fsPath))
 		if err != nil {
 			p.encodeFailed.Add(1)
 			logger.Error("kitty tile encode", err, logger.F("path", j.fsPath))
