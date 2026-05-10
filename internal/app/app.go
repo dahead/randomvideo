@@ -279,12 +279,31 @@ func (a *App) imageReady() {
 func (a *App) handleEvent(ev term.Event) bool {
 	switch e := ev.(type) {
 	case term.ResizeEvent:
+		// Resize is a strong signal that something outside the app
+		// changed the terminal geometry — useful when a hotkey turns
+		// out to also be a terminal-level binding (kitty/ghostty's
+		// Ctrl+Plus zooms the font, which fires SIGWINCH at the same
+		// time as the '=' byte reaches our parser). Logging it makes
+		// that interaction visible from the NDJSON log.
+		logger.Event("resize_event",
+			logger.F("cols", e.Cols),
+			logger.F("rows", e.Rows),
+			logger.F("prev_cols", a.cols),
+			logger.F("prev_rows", a.rows),
+		)
 		a.cols = e.Cols
 		a.rows = e.Rows
 		a.adjustListOffset()
 	case term.EOFEvent:
 		return true
 	case term.KeyEvent:
+		// Per-key debug breadcrumb. Cheap, only one event per
+		// keystroke, and indispensable for diagnosing live keymap
+		// surprises ("did the key even reach the app?", "does
+		// terminal-level zoom fire SIGWINCH AND deliver the byte?").
+		if a.mode == modeList || a.mode == modeGrid {
+			logger.Event("browse_key", logger.F("key", e.Key))
+		}
 		return a.handleKey(e)
 	case term.MouseEvent:
 		a.handleMouse(e)

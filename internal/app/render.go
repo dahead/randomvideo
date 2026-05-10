@@ -553,8 +553,22 @@ func (a *App) renderGridHD(b *strings.Builder) {
 		if a.inlineHDEnabled() && a.emittedLayout != "" {
 			b.WriteString(hd.KittyDeleteAll())
 		}
+		// One log line per layout transition — handy when the user
+		// reports flicker: each line shows what changed (cols, rows,
+		// cellW, etc.) so we can tell whether it was an intentional
+		// keystroke or an unsolicited resize.
+		logger.Event("layout_change",
+			logger.F("from", a.emittedLayout),
+			logger.F("to", layoutKey),
+			logger.F("cols", a.cols),
+			logger.F("rows", a.rows),
+			logger.F("grid_cols", a.gridCols),
+			logger.F("grid_rows", a.gridRows),
+			logger.F("cell_w", cellW),
+			logger.F("cell_row_h", cellRowH),
+		)
 		a.emittedLayout = layoutKey
-		a.emittedCells = make(map[int]bool, rows*a.gridCols)
+		a.emittedCells = make(map[int]string, rows*a.gridCols)
 	}
 	// A bump on imgReadySeq doesn't trigger a wipe — we just consume it
 	// so the seen counter tracks; freshly cached cells are emitted by
@@ -576,22 +590,38 @@ func (a *App) renderGridHD(b *strings.Builder) {
 			cellX := c*cellW + 1
 			cellY := startY + r*cellRowH
 
-			// Emit the tile only if we haven't already drawn this idx
-			// at the current layout. Once drawn, the kitty image stays
-			// on screen until the next layout change clears everything;
-			// re-transmitting it every frame is what flickered.
-			if !a.loading && !a.emittedCells[idx] {
-				seq := ""
-				if a.isVideo(f.Path) {
-					seq = a.pool.KittyAnim(f.Path, bucket, uint32(cellW-1), uint32(imgRows), genqueue.PriVisible)
+			// Per-cell emit ladder:
+			//   1. nothing yet → emit tile if cached, else nothing
+			//      (the encoder will catch up; the cell stays blank
+			//      for a moment, never goes black).
+			//   2. tile already on screen → upgrade to anim if the
+			//      animation has just landed in cache; the kitty
+			//      image-id is shared between tile and anim for the
+			//      same source, so the GPU swap is in-place and
+			//      flicker-free.
+			//   3. anim already on screen → leave it alone.
+			//
+			// Critically: we never emit an "empty" anim (KittyAnim
+			// returns "" until the encoder has finished the gif), so
+			// the cell can't briefly black out while the gif is being
+			// generated.
+			if !a.loading {
+				current := a.emittedCells[idx]
+				cc, cr := uint32(cellW-1), uint32(imgRows)
+				if current != "anim" && a.isVideo(f.Path) {
+					if seq := a.pool.KittyAnim(f.Path, bucket, cc, cr, genqueue.PriVisible); seq != "" {
+						b.WriteString(term.MoveTo(cellY, cellX))
+						b.WriteString(seq)
+						a.emittedCells[idx] = "anim"
+						current = "anim"
+					}
 				}
-				if seq == "" {
-					seq = a.pool.KittyTile(f.Path, bucket, uint32(cellW-1), uint32(imgRows), genqueue.PriVisible)
-				}
-				if seq != "" {
-					b.WriteString(term.MoveTo(cellY, cellX))
-					b.WriteString(seq)
-					a.emittedCells[idx] = true
+				if current == "" {
+					if seq := a.pool.KittyTile(f.Path, bucket, cc, cr, genqueue.PriVisible); seq != "" {
+						b.WriteString(term.MoveTo(cellY, cellX))
+						b.WriteString(seq)
+						a.emittedCells[idx] = "tile"
+					}
 				}
 			}
 

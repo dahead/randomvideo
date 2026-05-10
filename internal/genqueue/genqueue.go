@@ -173,9 +173,16 @@ type ffJob struct {
 }
 
 // encJob is one queued kitty-encoding unit (tile or animation).
+//
+// srcPath is the *source* media file (.mp4 / .jpg / …), not the
+// generated cache file. It feeds the kitty image id so a tile and a
+// later-arriving animation for the same source share one id and replace
+// each other in place — without that the renderer stacked two
+// independent kitty placements at the same cell, which produced the
+// "thumbnail goes black while gif is still loading" flicker.
 type encJob struct {
 	isAnim      bool
-	srcPath     string // original file path; only used for the animation image-id
+	srcPath     string
 	fsPath      string // resolved thumbPath or gifPath on disk
 	tileK       tileKey
 	animK       animKey
@@ -420,11 +427,11 @@ func (p *Pool) KittyTile(path string, bucket int, cellCols, cellRows uint32, pri
 	if _, err := os.Stat(thumbPath); err != nil {
 		return ""
 	}
-	p.scheduleTileEncode(thumbPath, key, pri)
+	p.scheduleTileEncode(path, thumbPath, key, pri)
 	return ""
 }
 
-func (p *Pool) scheduleTileEncode(thumbPath string, key tileKey, pri int) {
+func (p *Pool) scheduleTileEncode(srcPath, thumbPath string, key tileKey, pri int) {
 	jkey := fmt.Sprintf("etile|%dx%d|%s", key.cellCols, key.cellRows, thumbPath)
 	if _, busy := p.inflight.LoadOrStore(jkey, true); busy {
 		return
@@ -434,6 +441,7 @@ func (p *Pool) scheduleTileEncode(thumbPath string, key tileKey, pri int) {
 
 	j := encJob{
 		isAnim:      false,
+		srcPath:     srcPath,
 		fsPath:      thumbPath,
 		tileK:       key,
 		inflightKey: jkey,
@@ -591,11 +599,12 @@ func (p *Pool) runEncode(j encJob) {
 			logger.Error("kitty tile load", err, logger.F("path", j.fsPath))
 			return
 		}
-		// Stable image id derived from the on-disk path: re-transmitting
-		// with the same i= replaces the kitty image in place instead
-		// of stacking a new placement on top of the old one. Cuts the
-		// flicker when the renderer re-emits a cell.
-		enc, err := hd.EncodeKitty(img, j.tileK.cellCols, j.tileK.cellRows, gifKittyID(j.fsPath))
+		// Stable image id derived from the *source* media path: tile
+		// and animation jobs for the same video share one id, so when
+		// the animation lands later it replaces the still in place
+		// instead of being stacked on top. That kills the
+		// thumbnail-goes-black-while-gif-loads flicker.
+		enc, err := hd.EncodeKitty(img, j.tileK.cellCols, j.tileK.cellRows, gifKittyID(j.srcPath))
 		if err != nil {
 			p.encodeFailed.Add(1)
 			logger.Error("kitty tile encode", err, logger.F("path", j.fsPath))
