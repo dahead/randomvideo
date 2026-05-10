@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"randomvideo/internal/cache"
 	"randomvideo/internal/config"
@@ -14,6 +15,18 @@ import (
 	"randomvideo/internal/logger"
 	"randomvideo/internal/term"
 )
+
+// animDelay returns how long frame i of the bundle should stay on
+// screen before the renderer advances to frame i+1. Falls back to a
+// 100 ms slot if the gif decoder didn't supply one (defensive — the
+// composer in internal/hd already substitutes 40 ms for missing /
+// zero delays).
+func animDelay(a *hd.AnimFrames, i int) time.Duration {
+	if i < len(a.Delays) && a.Delays[i] > 0 {
+		return time.Duration(a.Delays[i]) * time.Millisecond
+	}
+	return 100 * time.Millisecond
+}
 
 // ANSI styling helpers used across the renderer. The palette follows the
 // Cyberpunk 2077 NCPD/Netrunner aesthetic: yellow as the primary accent,
@@ -225,6 +238,7 @@ func (a *App) render() {
 	if a.mode != modeGrid {
 		a.emittedLayout = ""
 		a.emittedCells = nil
+		a.animState = nil
 	}
 
 	var b strings.Builder
@@ -249,6 +263,7 @@ func (a *App) render() {
 		}
 		a.emittedLayout = ""
 		a.emittedCells = nil
+		a.animState = nil
 	}
 	a.lastMode = a.mode
 	a.lastCols = a.cols
@@ -316,6 +331,7 @@ func (a *App) renderSearch(b *strings.Builder) {
 		b.WriteString(hd.KittyDeleteAll())
 		a.emittedLayout = ""
 		a.emittedCells = nil
+		a.animState = nil
 	}
 	a.renderBackdrop(b)
 
@@ -566,6 +582,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	if a.loading {
 		a.emittedLayout = ""
 		a.emittedCells = nil
+		a.animState = nil
 	}
 
 	// layoutKey identifies the visible-cell geometry (window, grid
@@ -595,12 +612,14 @@ func (a *App) renderGridHD(b *strings.Builder) {
 		)
 		a.emittedLayout = layoutKey
 		a.emittedCells = make(map[int]int, rows*a.gridCols)
+		a.animState = nil
 	}
 	// A bump on imgReadySeq doesn't trigger a wipe — we just consume it
 	// so the seen counter tracks; freshly cached cells are emitted by
 	// the per-cell loop on this same frame.
 	a.imgReadySeen = a.imgReadySeq.Load()
 
+	now := time.Now()
 	startY := 4
 	for r := 0; r < rows; r++ {
 		rowIdx := startRow + r
@@ -618,15 +637,20 @@ func (a *App) renderGridHD(b *strings.Builder) {
 
 			// Progressive emit ladder. Find the highest-quality cached
 			// representation for this file and emit it only if it's
-			// strictly better than what the cell already shows.
+			// strictly better than what the cell already shows — except
+			// for animation, where we always check whether the next gif
+			// frame is due to be swapped in.
 			//
-			//   qAnim    = optimal-bucket animation
+			//   qAnim    = optimal-bucket animation (client-side cycled)
 			//   qTileOpt = optimal-bucket still
 			//   qTileSub = small-bucket still
 			//
 			// The kitty image-id is derived from the source path for
 			// every layer, so each upgrade replaces the previous
-			// transmission in place — no flicker, no black gap.
+			// transmission in place — no flicker, no black gap. Animation
+			// frame switches reuse that same id: emitting the next a=T
+			// payload replaces the displayed frame in place.
+			//
 			// Every cell drawn here is by definition inside the viewport,
 			// so all encode-on-miss requests MUST use PriVisible — that
 			// puts them in Q0/Q1 of the encoder pool, ahead of every
@@ -636,27 +660,66 @@ func (a *App) renderGridHD(b *strings.Builder) {
 			if !a.loading {
 				current := a.emittedCells[idx]
 				cc, cr := uint32(cellW-1), uint32(imgRows)
-				best := qNone
-				bestSeq := ""
+
+				var anim *hd.AnimFrames
 				if a.cfg.GifEnabled && a.isVideo(f.Path) {
-					if seq := a.pool.KittyAnim(f.Path, bucket, cc, cr, genqueue.PriVisible); seq != "" {
-						best, bestSeq = qAnim, seq
-					}
+					anim = a.pool.KittyAnim(f.Path, bucket, cc, cr, genqueue.PriVisible)
 				}
-				if best < qTileOpt {
-					if seq := a.pool.KittyTile(f.Path, bucket, cc, cr, genqueue.PriVisible); seq != "" {
-						best, bestSeq = qTileOpt, seq
+
+				if anim != nil && len(anim.Frames) > 0 {
+					if a.animState == nil {
+						a.animState = make(map[int]*animPlay)
 					}
-				}
-				if best < qTileSub {
-					if seq := a.pool.KittyTile(f.Path, a.cfg.FirstPreviewW, cc, cr, genqueue.PriVisible); seq != "" {
-						best, bestSeq = qTileSub, seq
+					st := a.animState[idx]
+					if st == nil || st.bundle != anim {
+						st = &animPlay{
+							bundle:     anim,
+							frameIdx:   0,
+							nextSwitch: now.Add(animDelay(anim, 0)),
+						}
+						a.animState[idx] = st
+						b.WriteString(term.MoveTo(cellY, cellX))
+						b.WriteString(anim.Frames[0])
+						a.emittedCells[idx] = qAnim
+					} else if !now.Before(st.nextSwitch) {
+						st.frameIdx = (st.frameIdx + 1) % len(anim.Frames)
+						st.nextSwitch = now.Add(animDelay(anim, st.frameIdx))
+						b.WriteString(term.MoveTo(cellY, cellX))
+						b.WriteString(anim.Frames[st.frameIdx])
+						a.emittedCells[idx] = qAnim
+						if !a.animFirstSwitchLogged {
+							a.animFirstSwitchLogged = true
+							logger.Event("anim_first_switch",
+								logger.F("cell_idx", idx),
+								logger.F("frame_idx", st.frameIdx),
+								logger.F("frames_total", len(anim.Frames)),
+								logger.F("delay_ms", anim.Delays[st.frameIdx]),
+							)
+						}
 					}
-				}
-				if best > current && bestSeq != "" {
-					b.WriteString(term.MoveTo(cellY, cellX))
-					b.WriteString(bestSeq)
-					a.emittedCells[idx] = best
+				} else {
+					// No anim available — drop any stale animation
+					// state for this cell (e.g. cache eviction).
+					if a.animState != nil {
+						delete(a.animState, idx)
+					}
+					best := qNone
+					bestSeq := ""
+					if best < qTileOpt {
+						if seq := a.pool.KittyTile(f.Path, bucket, cc, cr, genqueue.PriVisible); seq != "" {
+							best, bestSeq = qTileOpt, seq
+						}
+					}
+					if best < qTileSub {
+						if seq := a.pool.KittyTile(f.Path, a.cfg.FirstPreviewW, cc, cr, genqueue.PriVisible); seq != "" {
+							best, bestSeq = qTileSub, seq
+						}
+					}
+					if best > current && bestSeq != "" {
+						b.WriteString(term.MoveTo(cellY, cellX))
+						b.WriteString(bestSeq)
+						a.emittedCells[idx] = best
+					}
 				}
 			}
 
@@ -834,6 +897,7 @@ func (a *App) renderHistory(b *strings.Builder) {
 		b.WriteString(hd.KittyDeleteAll())
 		a.emittedLayout = ""
 		a.emittedCells = nil
+		a.animState = nil
 	}
 	a.renderBackdrop(b)
 
@@ -887,6 +951,7 @@ func (a *App) renderDirInput(b *strings.Builder) {
 		b.WriteString(hd.KittyDeleteAll())
 		a.emittedLayout = ""
 		a.emittedCells = nil
+		a.animState = nil
 	}
 	a.renderBackdrop(b)
 
@@ -1042,6 +1107,7 @@ func (a *App) renderOverlay(b *strings.Builder) {
 		// scratch, so reset the per-cell tracking.
 		a.emittedLayout = ""
 		a.emittedCells = nil
+		a.animState = nil
 	}
 	a.renderBackdrop(b)
 

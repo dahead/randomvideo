@@ -84,41 +84,49 @@ func ComposeFrames(g *gif.GIF) ([]*image.RGBA, []int) {
 	return frames, delaysMs
 }
 
-// EncodeKittyAnim emits a kitty graphics escape stream that transmits an
-// animated image (id) and starts looping it in place. The first frame is
-// sent with a=T (transmit + display) sized to (cellCols, cellRows); each
-// further frame is sent with a=f including its delay; finally a=a,s=3
-// starts the animation with infinite loops.
+// AnimFrames is a kitty-animation precomputed as a sequence of
+// independently-displayable single-frame escapes. Each Frames[i] is a
+// complete a=T transmission for one frame, all sharing the same image
+// id — re-transmitting a frame with the same id REPLACES the image
+// in place at the current cursor, so the renderer can switch frames by
+// just emitting the next entry. Delays[i] is how long (ms) to keep
+// frame i on screen before advancing to frame i+1.
 //
-// The image is positioned at the current cursor; callers must move the
-// cursor before writing the result.
-func EncodeKittyAnim(frames []*image.RGBA, delaysMs []int, id uint32, cellCols, cellRows uint32) (string, error) {
-	if len(frames) == 0 {
-		return "", errors.New("no frames")
-	}
-	var sb strings.Builder
+// We render animations client-side because ghostty (and possibly other
+// kitty-protocol implementations) does not honour the a=a control
+// command — sending a=a,s=3 leaves the first frame static. By driving
+// frame changes from the renderer's tick we sidestep the broken
+// terminal-side animation engine entirely.
+type AnimFrames struct {
+	Frames []string
+	Delays []int
+}
 
-	if err := writeKittyFrame(&sb, frames[0], id, true, cellCols, cellRows, delaysMs[0]); err != nil {
-		return "", err
+// EncodeKittyAnimFrames builds an AnimFrames bundle: one a=T escape
+// per frame, all using the same image id so re-transmission replaces
+// the previous frame in place. The renderer chooses which frame to
+// emit at each tick based on the per-frame delay.
+func EncodeKittyAnimFrames(frames []*image.RGBA, delaysMs []int, id uint32, cellCols, cellRows uint32) (*AnimFrames, error) {
+	if len(frames) == 0 {
+		return nil, errors.New("no frames")
 	}
-	for i := 1; i < len(frames); i++ {
-		if err := writeKittyFrame(&sb, frames[i], id, false, cellCols, cellRows, delaysMs[i]); err != nil {
-			return "", err
+	out := &AnimFrames{
+		Frames: make([]string, len(frames)),
+		Delays: make([]int, len(frames)),
+	}
+	for i, f := range frames {
+		var sb strings.Builder
+		if err := writeKittyFrame(&sb, f, id, true, cellCols, cellRows, 0); err != nil {
+			return nil, err
+		}
+		out.Frames[i] = sb.String()
+		if i < len(delaysMs) {
+			out.Delays[i] = delaysMs[i]
+		} else {
+			out.Delays[i] = 100
 		}
 	}
-	// Start the animation. Per the real kitty graphics protocol the
-	// "s" parameter on a=a is a STATE, not a loop count:
-	//   s=1 stopped
-	//   s=2 play one cycle
-	//   s=3 play forever (loop)
-	// "c=0" makes the infinite-loop intent explicit — kitty defaults
-	// c to 0 when s=3 anyway, but ghostty's interpretation has been
-	// finicky enough that being explicit matters. The bogus "v=0" we
-	// used to send earlier is dropped — v is not a documented key for
-	// a=a and was likely what made some terminals silently ignore
-	// the whole command.
-	fmt.Fprintf(&sb, "\x1b_Ga=a,i=%d,c=0,s=3\x1b\\", id)
-	return sb.String(), nil
+	return out, nil
 }
 
 // KittyDeleteImage removes a single transmitted image (and its animation)

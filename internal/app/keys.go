@@ -413,6 +413,7 @@ func (a *App) toggleGifEnabled() {
 	a.cfg.GifEnabled = !a.cfg.GifEnabled
 	a.emittedLayout = ""
 	a.emittedCells = nil
+	a.animState = nil
 	logger.Event("gif_enabled_toggled", logger.F("enabled", a.cfg.GifEnabled))
 }
 

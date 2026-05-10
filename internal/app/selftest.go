@@ -197,13 +197,22 @@ collect:
 			gifExists = true
 			gifSize = st.Size()
 		}
-		seq := pool.KittyAnim(p, bucket, cellCols, cellRows, genqueue.PriVisible)
-		step("kitty_anim_emit", gifExists && seq != "",
+		anim := pool.KittyAnim(p, bucket, cellCols, cellRows, genqueue.PriVisible)
+		nFrames := 0
+		firstLen := 0
+		if anim != nil {
+			nFrames = len(anim.Frames)
+			if nFrames > 0 {
+				firstLen = len(anim.Frames[0])
+			}
+		}
+		step("kitty_anim_emit", gifExists && anim != nil && nFrames > 0,
 			logger.F("path", p),
 			logger.F("gif_path", gifPath),
 			logger.F("gif_exists", gifExists),
 			logger.F("gif_size_b", gifSize),
-			logger.F("anim_cache_len", len(seq)),
+			logger.F("anim_frames", nFrames),
+			logger.F("first_frame_len", firstLen),
 		)
 		break
 	}

@@ -10,46 +10,39 @@ import (
 	"testing"
 )
 
-// TestEncodeKittyAnim builds a tiny synthetic GIF, composes frames, and
-// verifies that the resulting kitty escape stream contains the expected
-// transmit / frame / animation-start segments. This guards against
-// regressions in the keyword set the encoder emits.
-func TestEncodeKittyAnim(t *testing.T) {
+// TestEncodeKittyAnimFrames verifies the per-frame escape bundle: each
+// frame is a complete a=T transmission with the same image id, and
+// the delays line up with the input gif. Replaces the older
+// TestEncodeKittyAnim — that one tested the now-removed terminal-side
+// animation control (a=a), which ghostty doesn't actually honour.
+// The renderer now drives frame switches client-side.
+func TestEncodeKittyAnimFrames(t *testing.T) {
 	g := newSyntheticGIF()
 	frames, delays := ComposeFrames(g)
 	if len(frames) != 3 {
 		t.Fatalf("ComposeFrames: got %d frames, want 3", len(frames))
 	}
-	if len(delays) != 3 {
-		t.Fatalf("delays: got %d, want 3", len(delays))
-	}
 
-	enc, err := EncodeKittyAnim(frames, delays, 4242, 10, 5)
+	a, err := EncodeKittyAnimFrames(frames, delays, 4242, 10, 5)
 	if err != nil {
-		t.Fatalf("EncodeKittyAnim: %v", err)
+		t.Fatalf("EncodeKittyAnimFrames: %v", err)
 	}
-	if !strings.Contains(enc, "a=T,") {
-		t.Errorf("missing base-frame marker (a=T) in %q", truncate(enc))
+	if len(a.Frames) != 3 || len(a.Delays) != 3 {
+		t.Fatalf("got %d frames %d delays", len(a.Frames), len(a.Delays))
 	}
-	if !strings.Contains(enc, "a=f,") {
-		t.Errorf("missing additional-frame marker (a=f) in %q", truncate(enc))
-	}
-	// The start command must encode "loop forever": kitty's a=a
-	// states are s=1=stopped, s=2=one cycle, s=3=loop. c=0 makes the
-	// loop-count explicit. s=0 was an earlier misreading of the docs
-	// (see C38 / C41 in BUGS.md) and froze the animation in ghostty
-	// at the first frame.
-	if !strings.Contains(enc, "a=a,i=4242,c=0,s=3") {
-		t.Errorf("missing loop-forever animation-start (a=a,i=...,c=0,s=3) in %q", truncate(enc))
-	}
-	if strings.Contains(enc, "v=0") {
-		t.Errorf("v= is not a documented key for a=a; should not appear in %q", truncate(enc))
-	}
-	if !strings.Contains(enc, "i=4242") {
-		t.Errorf("frame chunks missing image id 4242")
-	}
-	if !strings.Contains(enc, "z=") {
-		t.Errorf("at least one frame should carry a delay (z=)")
+	for i, fr := range a.Frames {
+		if !strings.Contains(fr, "a=T,") {
+			t.Errorf("frame %d missing a=T marker", i)
+		}
+		if !strings.Contains(fr, "i=4242") {
+			t.Errorf("frame %d missing shared image id i=4242", i)
+		}
+		if strings.Contains(fr, "a=a,") {
+			t.Errorf("frame %d has terminal-side animate command — should be client-driven", i)
+		}
+		if strings.Contains(fr, "a=f,") {
+			t.Errorf("frame %d uses a=f; should be a=T (replace in place)", i)
+		}
 	}
 }
 
@@ -100,20 +93,22 @@ func newSyntheticGIF() *gif.GIF {
 	}
 }
 
-// TestEncoderHasNoLooseBytes ensures that the encoder never emits raw
-// bytes outside an APC sequence, which would corrupt the terminal's
-// rendering state.
+// TestEncoderHasNoLooseBytes ensures that every per-frame escape
+// segment is a complete APC sequence (\x1b_G ... \x1b\\). Loose bytes
+// outside APC would corrupt the terminal's rendering state.
 func TestEncoderHasNoLooseBytes(t *testing.T) {
 	g := newSyntheticGIF()
 	frames, delays := ComposeFrames(g)
-	enc, err := EncodeKittyAnim(frames, delays, 1, 4, 2)
+	a, err := EncodeKittyAnimFrames(frames, delays, 1, 4, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := strings.Split(enc, "\x1b\\")
-	for i, p := range parts[:len(parts)-1] {
-		if !strings.HasPrefix(p, "\x1b_G") {
-			t.Errorf("segment %d does not start with APC: %q", i, truncate(p))
+	for i, fr := range a.Frames {
+		parts := strings.Split(fr, "\x1b\\")
+		for j, p := range parts[:len(parts)-1] {
+			if !strings.HasPrefix(p, "\x1b_G") {
+				t.Errorf("frame %d segment %d does not start with APC: %q", i, j, truncate(p))
+			}
 		}
 	}
 }

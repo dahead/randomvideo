@@ -221,6 +221,15 @@ func (a *App) loop() error {
 		case <-a.redraw:
 			dirty = true
 		case <-tick.C:
+			// Active gif animations need a render every tick so the
+			// renderer can advance frames at their per-frame delays —
+			// see C42 in BUGS.md (ghostty doesn't honour the kitty
+			// `a=a` terminal-side animate command, so we cycle frames
+			// client-side). dirty is sticky as long as any animation
+			// is on screen.
+			if !dirty && a.hasActiveAnimations() {
+				dirty = true
+			}
 			if dirty {
 				t0 := time.Now()
 				a.render()

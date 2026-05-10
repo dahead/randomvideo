@@ -547,9 +547,12 @@ func (p *Pool) KittyTile(path string, bucket int, cellCols, cellRows uint32, pri
 	key := tileKey{thumbPath: thumbPath, cellCols: cellCols, cellRows: cellRows}
 
 	p.tileMu.Lock()
-	if s, ok := p.tileLRU.get(key); ok {
+	if v, ok := p.tileLRU.get(key); ok {
 		p.tileMu.Unlock()
-		return s
+		if s, ok := v.(string); ok {
+			return s
+		}
+		return ""
 	}
 	p.tileMu.Unlock()
 
@@ -584,30 +587,37 @@ func (p *Pool) scheduleTileEncode(srcPath, thumbPath string, key tileKey, pri in
 	}
 }
 
-// KittyAnim returns the cached kitty animation escape stream for the GIF
-// preview of path at the given bucket and cell box. Behaviour mirrors
-// KittyTile: cache hit → string, miss with on-disk GIF → schedule and
-// return "", miss without on-disk GIF → "" (caller still needs to
+// KittyAnim returns the cached AnimFrames bundle for the GIF preview of
+// path at the given bucket and cell box. Behaviour mirrors KittyTile:
+// cache hit → *AnimFrames, miss with on-disk GIF → schedule and return
+// nil, miss without on-disk GIF → nil (caller still needs to
 // Request(KindGif, ...) to produce it).
-func (p *Pool) KittyAnim(path string, bucket int, cellCols, cellRows uint32, pri int) string {
+//
+// The renderer is responsible for advancing through Frames[] on its own
+// tick — terminal-side animation (a=a) is not used because ghostty
+// silently ignores it; see C42 in BUGS.md.
+func (p *Pool) KittyAnim(path string, bucket int, cellCols, cellRows uint32, pri int) *hd.AnimFrames {
 	if path == "" || cellCols == 0 || cellRows == 0 {
-		return ""
+		return nil
 	}
 	gifPath := cache.GifPath(path, bucket)
 	key := animKey{gifPath: gifPath, cellCols: cellCols, cellRows: cellRows}
 
 	p.animMu.Lock()
-	if s, ok := p.animLRU.get(key); ok {
+	if v, ok := p.animLRU.get(key); ok {
 		p.animMu.Unlock()
-		return s
+		if a, ok := v.(*hd.AnimFrames); ok {
+			return a
+		}
+		return nil
 	}
 	p.animMu.Unlock()
 
 	if _, err := os.Stat(gifPath); err != nil {
-		return ""
+		return nil
 	}
 	p.scheduleAnimEncode(path, gifPath, key, pri)
-	return ""
+	return nil
 }
 
 func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey, pri int) {
@@ -723,19 +733,19 @@ func (p *Pool) runEncode(j encJob) {
 			return
 		}
 		id := gifKittyID(j.srcPath)
-		enc, err := hd.EncodeKittyAnim(frames, delays, id, j.animK.cellCols, j.animK.cellRows)
+		anim, err := hd.EncodeKittyAnimFrames(frames, delays, id, j.animK.cellCols, j.animK.cellRows)
 		if err != nil {
 			p.encodeFailed.Add(1)
 			logger.Error("kitty anim encode", err, logger.F("path", j.fsPath))
 			return
 		}
 		p.animMu.Lock()
-		p.animLRU.put(j.animK, enc)
+		p.animLRU.put(j.animK, anim)
 		p.animMu.Unlock()
 		logger.Event("anim_encoded",
 			logger.F("path", j.fsPath),
 			logger.F("frames", len(frames)),
-			logger.F("seq_len", len(enc)),
+			logger.F("first_frame_len", len(anim.Frames[0])),
 		)
 	} else {
 		img, err := hd.LoadImage(j.fsPath)
@@ -804,9 +814,11 @@ func gifKittyID(path string) uint32 {
 	return id
 }
 
-// lruCache is a tiny string-valued LRU keyed by an opaque comparable. The
-// caller serialises access via an external mutex; keeping the LRU itself
-// lock-free lets put/get stay branchless and inlinable.
+// lruCache is a tiny LRU keyed by an opaque comparable; values are
+// `any` so a single implementation serves both the tile cache (strings)
+// and the anim cache (*hd.AnimFrames). Callers serialise access via an
+// external mutex; keeping the LRU itself lock-free lets put/get stay
+// branchless and inlinable.
 type lruCache struct {
 	cap   int
 	items map[any]*list.Element
@@ -815,7 +827,7 @@ type lruCache struct {
 
 type lruEntry struct {
 	key any
-	val string
+	val any
 }
 
 func newLRU(cap int) *lruCache {
@@ -826,15 +838,15 @@ func newLRU(cap int) *lruCache {
 	}
 }
 
-func (c *lruCache) get(k any) (string, bool) {
+func (c *lruCache) get(k any) (any, bool) {
 	if e, ok := c.items[k]; ok {
 		c.order.MoveToFront(e)
 		return e.Value.(*lruEntry).val, true
 	}
-	return "", false
+	return nil, false
 }
 
-func (c *lruCache) put(k any, v string) {
+func (c *lruCache) put(k, v any) {
 	if e, ok := c.items[k]; ok {
 		c.order.MoveToFront(e)
 		e.Value.(*lruEntry).val = v

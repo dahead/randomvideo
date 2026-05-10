@@ -7,6 +7,7 @@ import (
 
 	"randomvideo/internal/config"
 	"randomvideo/internal/genqueue"
+	"randomvideo/internal/hd"
 	"randomvideo/internal/scan"
 	"randomvideo/internal/term"
 )
@@ -151,6 +152,11 @@ type App struct {
 	// "no thumbnails" reports require re-instrumenting the binary.
 	gridDiagDone bool
 
+	// One-shot flag for the first client-side animation frame switch —
+	// emits a single anim_first_switch event so post-mortem logs can
+	// confirm the gif loop is actually cycling without re-instrumenting.
+	animFirstSwitchLogged bool
+
 	// Render state tracked between frames so we can paint
 	// incrementally: ClearScreen + KittyDeleteAll only fire when the
 	// screen geometry or file set actually changes. emittedCells
@@ -165,6 +171,34 @@ type App struct {
 	lastFilesV    int
 	emittedLayout string      // current layoutKey emittedCells is valid for
 	emittedCells  map[int]int // file-index → quality level
+
+	// animState drives client-side gif animation: per file-index we
+	// remember which frame is currently on screen and when to switch
+	// to the next one. Ghostty silently ignores the kitty `a=a`
+	// terminal-side animate command (see C42 in BUGS.md), so the
+	// renderer cycles frames itself by re-transmitting at the same
+	// image id. As long as one entry exists the loop must keep
+	// ticking — see App.hasActiveAnimations.
+	animState map[int]*animPlay
+}
+
+// animPlay tracks one cell's running gif animation: which frame is on
+// screen right now and the wall-clock instant at which the renderer
+// should advance to the next frame. The bundle pointer lets us detect
+// re-encodes (different *AnimFrames → reset to frame 0).
+type animPlay struct {
+	bundle     *hd.AnimFrames
+	frameIdx   int
+	nextSwitch time.Time
+}
+
+// hasActiveAnimations is true whenever the grid renderer is showing at
+// least one gif. The main loop uses it to keep ticking renders at 30 fps
+// so animDelay-driven frame switches actually fire — without this the
+// loop would idle as soon as input stopped and animations would freeze.
+// Cheap because animState only ever holds entries for visible cells.
+func (a *App) hasActiveAnimations() bool {
+	return len(a.animState) > 0
 }
 
 func nextSortMode(s string) string {
