@@ -63,11 +63,12 @@ const reservedBottomRows = 5
 // animated gif as workers catch up — without flickering between
 // levels.
 const (
-	qNone    = 0
-	qTileSub = 1 // small bucket still (fast first paint)
-	qTileOpt = 2 // optimal bucket still (display-quality)
-	qAnimLo  = 3 // 5-frame gif (visible-fast, drains Q1 first)
-	qAnimHi  = 4 // 10-frame gif (visible-smooth upgrade)
+	qNone     = 0
+	qFallback = 1 // any cached escape (possibly mis-sized) — survives resize gap
+	qTileSub  = 2 // small bucket still (fast first paint)
+	qTileOpt  = 3 // optimal bucket still (display-quality)
+	qAnimLo   = 4 // 5-frame gif (visible-fast, drains Q1 first)
+	qAnimHi   = 5 // 10-frame gif (visible-smooth upgrade)
 )
 
 // Style helpers. accent/accentB use yellow (primary); the *2 family uses
@@ -262,6 +263,7 @@ func (a *App) render() {
 		a.lastCols != a.cols ||
 		a.lastRows != a.rows ||
 		a.lastFilesV != a.filesVersion
+	filesChanged := a.lastFilesV != a.filesVersion
 	if fullClear {
 		b.WriteString(term.MoveTo(1, 1))
 		b.WriteString(term.ClearScreen)
@@ -274,6 +276,13 @@ func (a *App) render() {
 		a.emittedLayout = ""
 		a.emittedCells = nil
 		a.animState = nil
+		// fallbackEscape is invariant across resizes (the path → last
+		// emit mapping is still valid at any cell box) — only blow it
+		// away when the file set itself changes, since stale paths
+		// would just leak memory without ever being hit again.
+		if filesChanged {
+			a.fallbackEscape = nil
+		}
 	}
 	a.lastMode = a.mode
 	a.lastCols = a.cols
@@ -723,6 +732,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 						b.WriteString(term.MoveTo(cellY, cellX))
 						b.WriteString(anim.Frames[0])
 						a.emittedCells[idx] = animQ
+						a.rememberFallback(f.Path, anim.Frames[0])
 						if upgraded && !a.animFirstUpgradeLogged {
 							a.animFirstUpgradeLogged = true
 							logger.Event("anim_first_upgrade",
@@ -736,6 +746,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 						b.WriteString(term.MoveTo(cellY, cellX))
 						b.WriteString(anim.Frames[st.frameIdx])
 						a.emittedCells[idx] = animQ
+						a.rememberFallback(f.Path, anim.Frames[st.frameIdx])
 						if !a.animFirstSwitchLogged {
 							a.animFirstSwitchLogged = true
 							logger.Event("anim_first_switch",
@@ -769,6 +780,21 @@ func (a *App) renderGridHD(b *strings.Builder) {
 						b.WriteString(term.MoveTo(cellY, cellX))
 						b.WriteString(bestSeq)
 						a.emittedCells[idx] = best
+						a.rememberFallback(f.Path, bestSeq)
+					} else if current < qFallback {
+						// Still no proper-sized escape for this cell —
+						// emit the path's last-known escape so the user
+						// sees something instead of a black box during
+						// the resize-encode delay. The embedded c/r is
+						// stale so kitty draws at the old footprint;
+						// the next render that finds proper-sized data
+						// (qTileSub or higher) replaces it via shared
+						// path-derived image id.
+						if fb, ok := a.fallbackEscape[f.Path]; ok && fb != "" {
+							b.WriteString(term.MoveTo(cellY, cellX))
+							b.WriteString(fb)
+							a.emittedCells[idx] = qFallback
+						}
 					}
 				}
 			}

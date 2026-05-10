@@ -185,6 +185,23 @@ type App struct {
 	// image id. As long as one entry exists the loop must keep
 	// ticking — see App.hasActiveAnimations.
 	animState map[int]*animPlay
+
+	// fallbackEscape stores the most recent kitty escape sequence
+	// emitted for each source path, regardless of (cellCols, cellRows)
+	// or bucket. On a layout change (e.g. terminal resize → different
+	// bucket and cell box) the proper-sized cache misses for every
+	// cell and the regular probes return ""; without a fallback the
+	// cells stay black for one or two encoder cycles. Emitting the
+	// stale escape at the new cursor position keeps content on
+	// screen — the embedded c/r is now wrong so kitty draws it at
+	// the old footprint, but a slightly mis-sized image is much less
+	// jarring than a black cell. The renderer marks these emits with
+	// quality qFallback so any proper-sized escape that arrives
+	// later (qTileSub and up) replaces them in place via the shared
+	// path-derived image id. Reset only when the file set itself
+	// changes (filesVersion bump), since the path → escape mapping
+	// stays valid across layout changes.
+	fallbackEscape map[string]string
 }
 
 // animPlay tracks one cell's running gif animation: which frame is on
@@ -204,6 +221,22 @@ type animPlay struct {
 // Cheap because animState only ever holds entries for visible cells.
 func (a *App) hasActiveAnimations() bool {
 	return len(a.animState) > 0
+}
+
+// rememberFallback records the last escape sequence emitted for path,
+// so a subsequent layout change (terminal resize → bucket / cell-box
+// change) can re-emit something visible while the proper-sized version
+// is still in the encoder queue. Only the most recent escape is kept
+// per path; size and source quality (tile vs anim frame) are
+// irrelevant — the fallback is purely "anything is better than black."
+func (a *App) rememberFallback(path, escape string) {
+	if path == "" || escape == "" {
+		return
+	}
+	if a.fallbackEscape == nil {
+		a.fallbackEscape = make(map[string]string)
+	}
+	a.fallbackEscape[path] = escape
 }
 
 func nextSortMode(s string) string {
