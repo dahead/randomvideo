@@ -66,8 +66,14 @@ const (
 const (
 	ffmpegMaxWorkers = 8
 	encodeMaxWorkers = 4
-	encCacheCap      = 256
-	queueCap         = 512
+	// encCacheCap is the LRU bound for already-encoded kitty escape
+	// strings (per (path, bucket, cellCols, cellRows) tuple). With
+	// only the viewport + look-ahead generating encode jobs this
+	// upper bound never gets close — 512 is comfortable for two full
+	// pages of 4-column scroll plus zoom changes. Each entry is
+	// ~100-300 KB so the LRU caps at ~150 MB worst case.
+	encCacheCap = 512
+	queueCap    = 512
 )
 
 // Pool dedups + throttles asynchronous thumbnail/GIF generation and the

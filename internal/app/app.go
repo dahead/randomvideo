@@ -463,8 +463,17 @@ func (a *App) startBackgroundCache() {
 		logger.F("gif_enabled", gifEnabled),
 	)
 
+	_, _ = cellCols, cellRows // background pass deliberately doesn't
+	// schedule kitty encode jobs — see comment below.
+
 	go func() {
-		// Phase 1: a fast still for every file in the directory.
+		// Phase 1: ffmpeg thumbnail file for every file in the
+		// directory. Crucially we DO NOT call KittyTile here: that
+		// would queue a kitty encode for every file and eventually
+		// evict viewport encodes from the LRU (cap=256), thrashing.
+		// Encodes only run on-demand from the renderer's emit loop,
+		// which keeps the LRU populated with viewport-relevant
+		// strings. The on-disk cache is what the bg pass is for.
 		for _, f := range files {
 			select {
 			case <-ctx.Done():
@@ -472,10 +481,12 @@ func (a *App) startBackgroundCache() {
 			default:
 			}
 			a.pool.Request(f.Path, genqueue.KindThumb, subW, genqueue.PriAhead)
-			_ = a.pool.KittyTile(f.Path, subW, cellCols, cellRows, genqueue.PriAhead)
 			time.Sleep(5 * time.Millisecond)
 		}
-		// Phase 2: a gif preview for every video, if enabled.
+		// Phase 2: ffmpeg gif file for every video, if enabled. Same
+		// rationale — only generate the on-disk gif. The kitty anim
+		// encode only happens when the renderer's emit loop sees the
+		// gif file appear and probes KittyAnim.
 		if !gifEnabled {
 			logger.Event("bgcache_done", logger.F("phase", "thumbs_only"))
 			return
@@ -490,7 +501,6 @@ func (a *App) startBackgroundCache() {
 				continue
 			}
 			a.pool.Request(f.Path, genqueue.KindGif, subW, genqueue.PriAhead)
-			_ = a.pool.KittyAnim(f.Path, subW, cellCols, cellRows, genqueue.PriAhead)
 			time.Sleep(20 * time.Millisecond)
 		}
 		logger.Event("bgcache_done", logger.F("phase", "thumbs_and_gifs"))
