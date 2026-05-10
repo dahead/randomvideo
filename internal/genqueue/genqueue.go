@@ -113,6 +113,13 @@ type Pool struct {
 	ffmpegFailed    atomic.Int64
 	encodeFailed    atomic.Int64
 
+	// Per-priority inflight for the gif pipeline. Lets the
+	// background-cache goroutine wait until the user's viewport
+	// (PriVisible) is fully done before flooding the queue with
+	// directory-wide gif generation.
+	gifFFViewInflight  atomic.Int32 // KindGif + PriVisible
+	animEncViewInflight atomic.Int32 // anim encode + PriVisible
+
 	// Per-source completion sets. The thumb LED needs to answer "do
 	// we have at least one cached thumbnail for every source file in
 	// the current directory?" — that's a different question than
@@ -187,6 +194,16 @@ func (p *Pool) GifWorkInflight() int32 {
 	return p.gifFFInflight.Load() + p.animEncInflight.Load()
 }
 
+// GifViewportInflight returns the number of PriVisible gif jobs (ffmpeg
+// + anim-encode) currently queued or running. The background-cache
+// goroutine polls this to decide when it's safe to flood the queue
+// with directory-wide gif generation: it waits for the viewport's
+// gif pipeline to drain before starting its own pass, so the user's
+// visible cells get their animation first.
+func (p *Pool) GifViewportInflight() int32 {
+	return p.gifFFViewInflight.Load() + p.animEncViewInflight.Load()
+}
+
 // ThumbSrcDone / GifSrcDone return the number of unique source paths
 // that have at least one cached thumbnail / gif. The LED in the top-
 // right turns green only when these reach the directory totals
@@ -222,6 +239,7 @@ type ffJob struct {
 	path        string
 	kind        Kind
 	bucket      int
+	pri         int // PriVisible | PriAhead (kept on the job so runFF can decrement the right counter)
 	inflightKey string
 }
 
@@ -239,6 +257,7 @@ type encJob struct {
 	fsPath      string // resolved thumbPath or gifPath on disk
 	tileK       tileKey
 	animK       animKey
+	pri         int // PriVisible | PriAhead (for animEncViewInflight bookkeeping)
 	inflightKey string
 }
 
@@ -390,6 +409,9 @@ func (p *Pool) runFF(j ffJob) {
 	defer func() {
 		if j.kind == KindGif {
 			p.gifFFInflight.Add(-1)
+			if j.pri == PriVisible {
+				p.gifFFViewInflight.Add(-1)
+			}
 		} else {
 			p.thumbFFInflight.Add(-1)
 		}
@@ -471,11 +493,14 @@ func (p *Pool) Request(path string, kind Kind, bucket, pri int) {
 	p.inflightCount.Add(1)
 	if kind == KindGif {
 		p.gifFFInflight.Add(1)
+		if pri == PriVisible {
+			p.gifFFViewInflight.Add(1)
+		}
 	} else {
 		p.thumbFFInflight.Add(1)
 	}
 
-	j := ffJob{path: path, kind: kind, bucket: bucket, inflightKey: key}
+	j := ffJob{path: path, kind: kind, bucket: bucket, pri: pri, inflightKey: key}
 	select {
 	case p.ffQ[ffQueueIdx(kind, pri)] <- j:
 	default:
@@ -486,6 +511,9 @@ func (p *Pool) Request(path string, kind Kind, bucket, pri int) {
 		p.inflightCount.Add(-1)
 		if kind == KindGif {
 			p.gifFFInflight.Add(-1)
+			if pri == PriVisible {
+				p.gifFFViewInflight.Add(-1)
+			}
 		} else {
 			p.thumbFFInflight.Add(-1)
 		}
@@ -589,12 +617,16 @@ func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey, pri int)
 	}
 	p.inflightCount.Add(1)
 	p.animEncInflight.Add(1)
+	if pri == PriVisible {
+		p.animEncViewInflight.Add(1)
+	}
 
 	j := encJob{
 		isAnim:      true,
 		srcPath:     srcPath,
 		fsPath:      gifPath,
 		animK:       key,
+		pri:         pri,
 		inflightKey: jkey,
 	}
 	select {
@@ -603,6 +635,9 @@ func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey, pri int)
 		p.inflight.Delete(jkey)
 		p.inflightCount.Add(-1)
 		p.animEncInflight.Add(-1)
+		if pri == PriVisible {
+			p.animEncViewInflight.Add(-1)
+		}
 	}
 }
 
@@ -649,6 +684,9 @@ func (p *Pool) runEncode(j encJob) {
 	defer func() {
 		if j.isAnim {
 			p.animEncInflight.Add(-1)
+			if j.pri == PriVisible {
+				p.animEncViewInflight.Add(-1)
+			}
 		} else {
 			p.tileEncInflight.Add(-1)
 		}

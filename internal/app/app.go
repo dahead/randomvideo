@@ -470,10 +470,10 @@ func (a *App) startBackgroundCache() {
 		// Phase 1: ffmpeg thumbnail file for every file in the
 		// directory. Crucially we DO NOT call KittyTile here: that
 		// would queue a kitty encode for every file and eventually
-		// evict viewport encodes from the LRU (cap=256), thrashing.
-		// Encodes only run on-demand from the renderer's emit loop,
-		// which keeps the LRU populated with viewport-relevant
-		// strings. The on-disk cache is what the bg pass is for.
+		// evict viewport encodes from the LRU, thrashing. Encodes
+		// only run on-demand from the renderer's emit loop, which
+		// keeps the LRU populated with viewport-relevant strings.
+		// The on-disk cache is what the bg pass is for.
 		for _, f := range files {
 			select {
 			case <-ctx.Done():
@@ -483,14 +483,18 @@ func (a *App) startBackgroundCache() {
 			a.pool.Request(f.Path, genqueue.KindThumb, subW, genqueue.PriAhead)
 			time.Sleep(5 * time.Millisecond)
 		}
-		// Phase 2: ffmpeg gif file for every video, if enabled. Same
-		// rationale — only generate the on-disk gif. The kitty anim
-		// encode only happens when the renderer's emit loop sees the
-		// gif file appear and probes KittyAnim.
+		// Phase 2: ffmpeg gif file for every video, if enabled. We
+		// gate this on the viewport's gif pipeline being drained,
+		// so the user's visible cells get their animation BEFORE
+		// the directory-wide pass starts queueing thousands of
+		// background gif jobs that would otherwise compete for
+		// ffmpeg workers.
 		if !gifEnabled {
 			logger.Event("bgcache_done", logger.F("phase", "thumbs_only"))
 			return
 		}
+		waitForViewportGifs(ctx, a.pool)
+		logger.Event("bgcache_phase2_start", logger.F("videos", len(files)))
 		for _, f := range files {
 			select {
 			case <-ctx.Done():
@@ -505,6 +509,37 @@ func (a *App) startBackgroundCache() {
 		}
 		logger.Event("bgcache_done", logger.F("phase", "thumbs_and_gifs"))
 	}()
+}
+
+// waitForViewportGifs blocks until the viewport's gif pipeline has
+// drained — i.e. there are no PriVisible gif jobs (ffmpeg or anim
+// encode) queued or running, AND the pool has actually done some gif
+// work (so we don't immediately succeed before the renderer has had a
+// chance to schedule any). Hard timeout of 5 minutes so a stuck
+// viewport never indefinitely blocks the directory-wide pass.
+func waitForViewportGifs(ctx context.Context, p *genqueue.Pool) {
+	deadline := time.Now().Add(5 * time.Minute)
+	logger.Event("bgcache_waiting_viewport")
+	seenWork := false
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		inflight := p.GifViewportInflight()
+		if inflight > 0 {
+			seenWork = true
+		}
+		if seenWork && inflight == 0 {
+			logger.Event("bgcache_viewport_drained")
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	logger.Warn("bgcache_viewport_wait_timeout",
+		logger.F("inflight", p.GifViewportInflight()),
+	)
 }
 
 // persistCache writes the current file list back to disk. Thumbnail paths
