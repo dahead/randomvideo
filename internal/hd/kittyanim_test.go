@@ -34,8 +34,11 @@ func TestEncodeKittyAnim(t *testing.T) {
 	if !strings.Contains(enc, "a=f,") {
 		t.Errorf("missing additional-frame marker (a=f) in %q", truncate(enc))
 	}
-	if !strings.Contains(enc, "a=a,i=4242,s=3,v=0") {
-		t.Errorf("missing animation-start (a=a,...) in %q", truncate(enc))
+	// The start command must use s=0 (loop forever). s>0 is a finite
+	// loop count and freezes the animation after N plays — see C38 in
+	// BUGS.md for the live regression that motivated this assertion.
+	if !strings.Contains(enc, "a=a,i=4242,s=0") {
+		t.Errorf("missing infinite-loop animation-start (a=a,i=...,s=0) in %q", truncate(enc))
 	}
 	if !strings.Contains(enc, "i=4242") {
 		t.Errorf("frame chunks missing image id 4242")

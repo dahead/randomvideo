@@ -106,7 +106,15 @@ func EncodeKittyAnim(frames []*image.RGBA, delaysMs []int, id uint32, cellCols, 
 			return "", err
 		}
 	}
-	fmt.Fprintf(&sb, "\x1b_Ga=a,i=%d,s=3,v=0\x1b\\", id)
+	// Start the animation. For the "a=a" (animate) control command:
+	//   s=N is the loop count, NOT a state — s=0 means "loop forever",
+	//   s>0 means "play exactly N times then stop on the last frame".
+	// We sent s=3 here for a long time, which is why animations
+	// stopped after ~3 loops and the user only saw a brief flash on
+	// resize (re-transmission re-armed the same 3-loop count).
+	// v= is not a documented parameter for a=a and was likely making
+	// some kitty versions ignore the command entirely.
+	fmt.Fprintf(&sb, "\x1b_Ga=a,i=%d,s=0\x1b\\", id)
 	return sb.String(), nil
 }
 
