@@ -223,6 +223,25 @@ func (a *App) hasActiveAnimations() bool {
 	return len(a.animState) > 0
 }
 
+// animationFrameDue reports whether at least one running gif has a
+// frame whose hold time has elapsed and so needs to be swapped in on
+// the next render. Used by the main loop to decide whether the tick
+// has actual work to do — without this gate, every 33 ms tick would
+// trigger a full render even when every cell is mid-frame, burning
+// ~30 fps of CPU on grids that visually didn't change. With the gate
+// the render rate drops to roughly the aggregate frame-switch rate
+// across visible cells (e.g. 16 cells × 1 fps ≈ 16 renders/s instead
+// of 30/s), and the saved renders also save the kitty escape emits
+// that would have written nothing new.
+func (a *App) animationFrameDue(now time.Time) bool {
+	for _, st := range a.animState {
+		if !now.Before(st.nextSwitch) {
+			return true
+		}
+	}
+	return false
+}
+
 // rememberFallback records the last escape sequence emitted for path,
 // so a subsequent layout change (terminal resize → bucket / cell-box
 // change) can re-emit something visible while the proper-sized version

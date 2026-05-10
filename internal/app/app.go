@@ -221,13 +221,19 @@ func (a *App) loop() error {
 		case <-a.redraw:
 			dirty = true
 		case <-tick.C:
-			// Active gif animations need a render every tick so the
-			// renderer can advance frames at their per-frame delays —
-			// see C42 in BUGS.md (ghostty doesn't honour the kitty
-			// `a=a` terminal-side animate command, so we cycle frames
-			// client-side). dirty is sticky as long as any animation
-			// is on screen.
-			if !dirty && a.hasActiveAnimations() {
+			// Active gif animations need a render when a frame's
+			// per-frame hold has actually elapsed (see C42 in
+			// BUGS.md — ghostty doesn't honour the kitty `a=a`
+			// terminal-side animate command, so we cycle frames
+			// client-side). The earlier version marked dirty on
+			// EVERY tick whenever any animation was on screen,
+			// which forced 30 fps of full grid renders even when
+			// no cell actually had a frame to swap in — observable
+			// as ~50% CPU on an otherwise idle grid. Now we only
+			// dirty when a switch is genuinely due, so the render
+			// rate tracks the aggregate switch rate (≈ N cells ×
+			// 1 fps for our 1 s frame hold) instead of the tick rate.
+			if !dirty && a.hasActiveAnimations() && a.animationFrameDue(time.Now()) {
 				dirty = true
 			}
 			if dirty {
