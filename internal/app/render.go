@@ -743,22 +743,24 @@ func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket, 
 
 	subW := a.cfg.FirstPreviewW
 
-	// Wave 1: sub-bucket for every visible cell, top priority.
+	// Wave 1 — viewport sub-bucket: instant first paint. PriVisible
+	// keeps these in Q0 ahead of every other request.
 	for i := visStart; i < visEnd; i++ {
 		a.scheduleSub(a.files[i].Path, subW, cc, cr)
 	}
-	// Wave 2: optimal-bucket for visible cells (quality upgrade).
-	if bucket != subW {
-		for i := visStart; i < visEnd; i++ {
-			a.scheduleOptimal(a.files[i].Path, bucket, cc, cr)
-		}
+	// Wave 2 — viewport optimal thumb + gif: full display quality
+	// AND animation for cells the user is looking at, still at
+	// PriVisible. Workers will finish these before any look-ahead.
+	for i := visStart; i < visEnd; i++ {
+		a.scheduleOptimalVisible(a.files[i].Path, bucket, cc, cr)
 	}
-	// Wave 3: optimal-bucket + gif for the look-ahead range.
+	// Wave 3 — look-ahead range at PriAhead. Catches up only once the
+	// viewport has both stills AND gifs.
 	for i := ahdStart; i < ahdEnd; i++ {
 		if i >= visStart && i < visEnd {
 			continue
 		}
-		a.scheduleOptimal(a.files[i].Path, bucket, cc, cr)
+		a.scheduleOptimalAhead(a.files[i].Path, bucket, cc, cr)
 	}
 }
 
@@ -768,10 +770,24 @@ func (a *App) scheduleSub(path string, subW int, cc, cr uint32) {
 	_ = a.pool.KittyTile(path, subW, cc, cr, genqueue.PriVisible)
 }
 
-// scheduleOptimal queues the display-quality still and (if gifs are
-// enabled) the gif preview at lower priority. Workers only get to
-// these once the visible-range sub-bucket wave has drained.
-func (a *App) scheduleOptimal(path string, bucket int, cc, cr uint32) {
+// scheduleOptimalVisible queues the display-quality still and the gif
+// for a cell that's actually inside the user's viewport. Both go to
+// PriVisible — the pool's queue ordering puts them ahead of any
+// look-ahead or background work, so the user sees the animation in
+// the cells they're looking at before workers get to ahead/background.
+func (a *App) scheduleOptimalVisible(path string, bucket int, cc, cr uint32) {
+	a.pool.Request(path, genqueue.KindThumb, bucket, genqueue.PriVisible)
+	_ = a.pool.KittyTile(path, bucket, cc, cr, genqueue.PriVisible)
+	if a.cfg.GifEnabled && a.isVideo(path) {
+		a.pool.Request(path, genqueue.KindGif, bucket, genqueue.PriVisible)
+		_ = a.pool.KittyAnim(path, bucket, cc, cr, genqueue.PriVisible)
+	}
+}
+
+// scheduleOptimalAhead is the look-ahead variant — same work, lower
+// priority. Workers only pick these up after every viewport-priority
+// queue has drained.
+func (a *App) scheduleOptimalAhead(path string, bucket int, cc, cr uint32) {
 	a.pool.Request(path, genqueue.KindThumb, bucket, genqueue.PriAhead)
 	_ = a.pool.KittyTile(path, bucket, cc, cr, genqueue.PriAhead)
 	if a.cfg.GifEnabled && a.isVideo(path) {
@@ -797,14 +813,15 @@ func scrollStart(cursorRow, totalRows, visible int) int {
 }
 
 func (a *App) renderHistory(b *strings.Builder) {
-	switch a.prevMode {
-	case modeList:
-		a.renderList(b)
-	case modeGrid:
-		a.renderGrid(b)
-	default:
-		a.renderBackdrop(b)
+	// Don't re-render the underlying browse view — kitty images would
+	// otherwise be transmitted on top of the modal card. Plain backdrop
+	// + the card is the only thing on screen.
+	if a.inlineHDEnabled() {
+		b.WriteString(hd.KittyDeleteAll())
+		a.emittedLayout = ""
+		a.emittedCells = nil
 	}
+	a.renderBackdrop(b)
 
 	hint := hk("ENTR") + dimStyle(" open   ") +
 		hk("UP") + dimStyle("/") + hk("DN") + dimStyle(" navigate   ") +
@@ -814,13 +831,30 @@ func (a *App) renderHistory(b *strings.Builder) {
 	inner := a.cardInnerWidth()
 	lines := make([]string, 0, len(a.historyDirs)+2)
 	if len(a.historyDirs) == 0 {
-		lines = append(lines, section("history")+dimStyle("  no directories yet"))
+		// Defensive: openHistory routes empties straight to the path
+		// input modal, so this branch only ever fires if the user's
+		// last_dirs.json was tampered with at runtime. Keep it
+		// explicit so they don't see a half-empty card.
+		lines = append(lines, dimStyle("No recent directories yet."))
+		lines = append(lines, "")
+		lines = append(lines, dimStyle("Press ")+hk("F3")+dimStyle(" to enter a path."))
 	} else {
-		lines = append(lines, section("pick")+dimStyle("  recent directory"))
+		lines = append(lines, dimStyle(fmt.Sprintf("  Pick a recent directory  (%d)", len(a.historyDirs))))
+		// Numbered list with full-row reverse-video highlight on the
+		// selected entry. The number prefix and the bg-coloured bar
+		// make it unambiguous that this is a list (and which item is
+		// selected) even when there's only one entry.
 		for i, dir := range a.historyDirs {
-			row := "    " + shorten(dir, inner-5)
+			prefix := fmt.Sprintf("  %2d. ", i+1)
+			text := shorten(dir, inner-len(prefix)-1)
+			row := prefix + text
 			if i == a.historyCursor {
-				row = accent("[>] ") + accentB(shorten(dir, inner-5))
+				// Pad the row to inner width inside the inverted
+				// block so the highlight extends to the right edge.
+				padded := term.PadRight(row, inner-1)
+				row = colYellow + "\x1b[7m" + padded + "\x1b[27m" + styleReset
+			} else {
+				row = dimStyle(row)
 			}
 			lines = append(lines, row)
 		}

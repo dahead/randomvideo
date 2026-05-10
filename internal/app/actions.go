@@ -164,10 +164,17 @@ func (a *App) switchDir(dir string) {
 }
 
 // openHistory transitions to history mode if there's anything to show.
+// When the on-disk history is empty we don't open a "list with no
+// items" modal — that looks like a broken text input. Instead we send
+// the user straight to the path-input modal with a hint of WHY.
 func (a *App) openHistory() {
 	dirs := config.LoadLastDirs()
 	if len(dirs) == 0 {
-		a.reportError("no history yet")
+		a.prevMode = a.mode
+		a.mode = modeDirInput
+		a.dirInputValue = ""
+		a.dirInputCursor = 0
+		a.reportError("no recent directories yet — enter a path")
 		return
 	}
 	a.historyDirs = dirs

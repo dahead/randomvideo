@@ -8,6 +8,11 @@
   current ladder upgrades on demand (when the user looks at a cell)
   but doesn't re-walk the directory in idle to push everyone to the
   best available level.
+- **Viewport-switch should drop stale jobs.** When the user scrolls,
+  the previous viewport's PriVisible jobs sit in front of the new
+  viewport's jobs in the FIFO queue. New viewport waits for stale
+  work. Tag each job with a viewport-version and have workers skip
+  jobs whose version has been superseded.
 - **Cyberpunk look on the grid itself.** Yellow cell borders, cyan
   invert for the selected cell, double-line frame around each
   thumbnail. Currently the cell area is just a bare image + label.

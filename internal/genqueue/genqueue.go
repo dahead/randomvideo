@@ -289,14 +289,25 @@ func New(cfg config.AppConfig, onFFReady, onEncReady func()) *Pool {
 }
 
 // ffQueueIdx and encQueueIdx map a (kind, pri) tuple onto the strictly
-// ordered priority slots. Stills come before GIFs; visible comes before
-// look-ahead.
+// ordered priority slots. The order matches the project DoD:
+//
+//	Q0 = viewport thumbs (sub + optimal)
+//	Q1 = viewport gifs
+//	Q2 = look-ahead / background thumbs
+//	Q3 = look-ahead / background gifs
+//
+// Workers drain Q0 → Q3 strictly: every visible thumbnail finishes,
+// then every visible gif, THEN look-ahead/background catches up.
+// That's why the pri (visibility) is the major axis and the kind
+// (thumb vs gif) is the minor axis — the user wants animation in
+// the cells they are looking at NOW before background work for
+// cells they may never see.
 func ffQueueIdx(kind Kind, pri int) int {
 	base := 0
-	if kind == KindGif {
+	if pri == PriAhead {
 		base = 2
 	}
-	if pri == PriAhead {
+	if kind == KindGif {
 		return base + 1
 	}
 	return base
@@ -304,10 +315,10 @@ func ffQueueIdx(kind Kind, pri int) int {
 
 func encQueueIdx(isAnim bool, pri int) int {
 	base := 0
-	if isAnim {
+	if pri == PriAhead {
 		base = 2
 	}
-	if pri == PriAhead {
+	if isAnim {
 		return base + 1
 	}
 	return base

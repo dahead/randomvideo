@@ -13,6 +13,7 @@ refactor. Newest first; `commit` column is the fix.
 | O4 | **`grid_zoom` config field** is no longer read by the renderer (cell height derives from `grid_rows`). Field still parsed for backwards compat. | Documented; cleanup planned. |
 | O5 | **`openManager()`** is orphan code (F6 took its slot for GIF toggle). | No user-visible effect; cleanup or re-expose via overlay TBD. |
 | O6 | **No unit tests** for pool dedup, pool priority order, cache eviction, emittedCells ladder. | APC parser has 4 regression tests; rest is replay-covered only. |
+| O7 | **Viewport-switch leaves stale jobs in the queue.** When the user scrolls, the old viewport's `PriVisible` jobs are still queued ahead of the new viewport's jobs (FIFO inside Q0/Q1). The new viewport waits for ~80 stale jobs to drain before its own thumbs come on. | Workaround: the new sub-bucket thumbnails for the new viewport eventually land. Future fix would tag jobs with a viewport-version and drop stale entries when a worker pops them. |
 
 ## Closed
 
@@ -37,6 +38,8 @@ refactor. Newest first; `commit` column is the fix.
 | C17 | LED indicators tracked only the visible+ahead window, not the directory | `3cd9658` (per-source counters in pool, background cache pass schedules entire directory) |
 | C18 | Grid navigation scrolled row-by-row → re-emit + flicker on every move | `3cd9658` (true paged navigation) |
 | C19 | New config fields read as zero on upgrade (e.g. `gif_enabled` was `false` after schema bump) | `3cd9658` (forward-migration: re-decode raw JSON to detect missing keys) |
+| C34 | Viewport gifs were drained AFTER look-ahead thumbs because the pool's queue order was kind-major (Thumb-Vis > Thumb-Ahead > Gif-Vis > Gif-Ahead). DoD requires viewport-major: viewport-thumbs > viewport-gifs > ahead-thumbs > ahead-gifs. | `93c3e98` (`ffQueueIdx`/`encQueueIdx` now key on pri first, kind second; `scheduleVisibleAndAhead` schedules viewport optimal+gif at PriVisible) |
+| C35 | Recent-directories modal looked like a broken text-input when only one entry existed (no list affordance, subtle cursor highlight). Up/Down had no visible effect even with multiple entries. | `93c3e98` (numbered-list rendering with full-row reverse-video highlight on the selected entry; empty-history case routes straight to the path-input modal with a hint instead of opening an empty list) |
 | C20 | `loading=true` forever — `scan_done` channel was only `close()`d (never `send`), the `if ok` guard never fired | `81920d7` |
 | C21 | Encoder race with half-written GIF — 72 % EOF failure rate | `81920d7` (transient-EOF skip) |
 | C22 | Pool flooded with 800 no-op jobs/s on warm cache — early-return still went through full schedule | `e47ab6b` (Pool.Request stat-skips before LoadOrStore) |
