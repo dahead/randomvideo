@@ -18,6 +18,12 @@ const (
 	DefaultMaxCPUPercent = 50
 	MaxLastDirs          = 10
 	DefaultGridZoom      = 6
+
+	// GIF preview budget: small enough that the kitty animation protocol
+	// transmits the whole stream in a few frames without choking the TTY.
+	// Both are clamped to sane minimums in Load().
+	DefaultGifMaxFrames = 5
+	DefaultGifMaxKB     = 100
 )
 
 // GridZoomSteps lists the discrete cell-row heights selectable via the
@@ -77,6 +83,8 @@ type AppConfig struct {
 	MaxCPUPercent   int      `json:"max_cpu_percent"`
 	GridZoom        int      `json:"grid_zoom"`
 	MaxLastDirs     int      `json:"max_last_dirs"`
+	GifMaxFrames    int      `json:"gif_max_frames"`
+	GifMaxKB        int      `json:"gif_max_kb"`
 }
 
 func (c AppConfig) AllExtensions() map[string]bool {
@@ -136,6 +144,8 @@ func defaultConfig() AppConfig {
 		MaxCPUPercent:   DefaultMaxCPUPercent,
 		GridZoom:        DefaultGridZoom,
 		MaxLastDirs:     MaxLastDirs,
+		GifMaxFrames:    DefaultGifMaxFrames,
+		GifMaxKB:        DefaultGifMaxKB,
 	}
 }
 
@@ -177,8 +187,22 @@ func Load() AppConfig {
 	}
 	cfg.GridZoom = ClampGridZoom(cfg.GridZoom)
 	cfg.MaxLastDirs = ClampMaxLastDirs(cfg.MaxLastDirs)
+	if cfg.GifMaxFrames <= 0 {
+		cfg.GifMaxFrames = DefaultGifMaxFrames
+	}
+	if cfg.GifMaxKB <= 0 {
+		cfg.GifMaxKB = DefaultGifMaxKB
+	}
 	SetMaxLastDirsLimit(cfg.MaxLastDirs)
-	logger.Logf("config: loaded, video=%v image=%v cpu=%d%% zoom=%d lastdirs=%d", cfg.VideoExtensions, cfg.ImageExtensions, cfg.MaxCPUPercent, cfg.GridZoom, cfg.MaxLastDirs)
+	logger.Event("config_loaded",
+		logger.F("max_cpu_percent", cfg.MaxCPUPercent),
+		logger.F("grid_zoom", cfg.GridZoom),
+		logger.F("max_last_dirs", cfg.MaxLastDirs),
+		logger.F("gif_max_frames", cfg.GifMaxFrames),
+		logger.F("gif_max_kb", cfg.GifMaxKB),
+		logger.F("video_extensions", cfg.VideoExtensions),
+		logger.F("image_extensions", cfg.ImageExtensions),
+	)
 	return cfg
 }
 

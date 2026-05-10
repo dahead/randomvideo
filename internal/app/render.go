@@ -177,20 +177,21 @@ func (a *App) renderList(b *strings.Builder) {
 
 func listFooterHint() string {
 	return hk("ENTR") + dimStyle(":open  ") +
-		hk("R") + dimStyle(":random  ") +
-		hk("S") + dimStyle(":shuffle  ") +
-		hk("O") + dimStyle(":sort  ") +
-		hk("H") + dimStyle(":HD  ") +
-		hk("[/]") + dimStyle(":zoom  ") +
-		hk("DEL") + dimStyle(":trash  ") +
-		hk("TAB") + dimStyle(":grid  ") +
 		hk("F1") + dimStyle(":help  ") +
+		hk("F2") + dimStyle(":overlay  ") +
 		hk("F3") + dimStyle(":dir  ") +
 		hk("F4") + dimStyle(":filter  ") +
 		hk("F5") + dimStyle(":rescan  ") +
-		hk("F6") + dimStyle(":filemgr  ") +
 		hk("F7") + dimStyle(":history  ") +
-		hk("i") + dimStyle(":overlay")
+		hk("F8") + dimStyle(":HD  ") +
+		hk("F9") + dimStyle(":random  ") +
+		hk("F10") + dimStyle(":shuffle  ") +
+		hk("F11") + dimStyle(":sort  ") +
+		hk("TAB") + dimStyle(":grid  ") +
+		hk("DEL") + dimStyle(":trash  ") +
+		hk("^UP/DN") + dimStyle(":zoom  ") +
+		hk("^L/R") + dimStyle(":cols  ") +
+		hk("^C") + dimStyle(":quit")
 }
 
 func (a *App) renderGrid(b *strings.Builder) {
@@ -719,8 +720,8 @@ func (a *App) renderConfirmDelete(b *strings.Builder) {
 		a.writeLineAt(b, 6, errStyle("this cannot be undone"))
 	}
 	a.writeLineAt(b, 8,
-		hk("Y")+dimStyle("/")+hk("ENTR")+dimStyle(" confirm   ")+
-			hk("N")+dimStyle("/")+hk("ESC")+dimStyle(" cancel"),
+		hk("ENTR")+dimStyle(" confirm   ")+
+			hk("ESC")+dimStyle(" cancel"),
 	)
 }
 
@@ -740,7 +741,7 @@ func (a *App) renderHDPreview(b *strings.Builder) {
 		a.writeLineAt(b, 4, errStyle(a.hdError))
 		a.writeLineAt(b, 6, dimStyle("open this directory in kitty, ghostty, wezterm, foot,"))
 		a.writeLineAt(b, 7, dimStyle("Konsole 25.04+, or any terminal with sixel support"))
-		a.writeLineAt(b, a.rows-2, hk("ESC")+dimStyle("/")+hk("H")+dimStyle("/")+hk("ENTR")+dimStyle(" close"))
+		a.writeLineAt(b, a.rows-2, hk("ESC")+dimStyle("/")+hk("F8")+dimStyle("/")+hk("ENTR")+dimStyle(" close"))
 		return
 	}
 
@@ -768,7 +769,7 @@ func (a *App) renderHDPreview(b *strings.Builder) {
 	}
 
 	a.writeLineAt(b, a.rows-2,
-		hk("ESC")+dimStyle("/")+hk("H")+dimStyle("/")+hk("ENTR")+dimStyle(" close   ")+
+		hk("ESC")+dimStyle("/")+hk("F8")+dimStyle("/")+hk("ENTR")+dimStyle(" close   ")+
 			hk("LFT")+dimStyle("/")+hk("RGT")+dimStyle(" prev/next"),
 	)
 }
@@ -790,23 +791,23 @@ func padKey(s string, n int) string {
 func shortcutTable() [][2]string {
 	return [][2]string{
 		{"ENTR", "Open selected file"},
-		{"R", "Open a random file"},
-		{"S", "Shuffle file list"},
-		{"O", "Cycle sort: name/modified asc/desc"},
-		{"H", "HD preview of selection"},
 		{"TAB", "Toggle list / grid view"},
-		{"-/=", "Decrease / increase grid columns"},
-		{"[/]", "Zoom out / in (cell row height)"},
 		{"DEL", "Move selected file to trash (with confirm)"},
 		{"S+DEL", "Permanently delete file (with confirm)"},
 		{"F1", "Full help screen"},
+		{"F2", "Toggle this overlay"},
 		{"F3", "Open a different directory"},
 		{"F4", "Re-enter the filter prompt"},
 		{"F5", "Rescan directory"},
 		{"F6", "Open file manager at selection"},
 		{"F7", "Show directory history"},
-		{"i", "Toggle this overlay"},
-		{"ESC", "Back to filter / close mode"},
+		{"F8", "HD preview of selection"},
+		{"F9", "Open a random file"},
+		{"F10", "Shuffle file list"},
+		{"F11", "Cycle sort: name/modified asc/desc"},
+		{"^UP/DN", "Zoom in / out (cell row height)"},
+		{"^L/R", "Decrease / increase grid columns"},
+		{"ESC", "Back to filter / close modal"},
 		{"^C", "Quit (always works, even on a stuck UI)"},
 	}
 }

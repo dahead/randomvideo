@@ -44,8 +44,18 @@ const (
 	KindGif
 )
 
-// Priority controls which queue a request lands on. PriVisible is reserved
-// for cells the user is currently looking at; PriAhead covers look-ahead.
+// Priority controls visibility tier. The pool maps (kind, pri) onto one
+// of four internal queues per stage:
+//
+//	queue 0 = thumb-still / tile-encode for the visible window
+//	queue 1 = thumb-still / tile-encode for the look-ahead window
+//	queue 2 = gif / anim-encode for the visible window
+//	queue 3 = gif / anim-encode for the look-ahead window
+//
+// Workers drain strictly top-down: every visible still finishes before
+// any look-ahead still starts, every still finishes before any GIF
+// starts. This matches the DoD: the user sees stills first; animation
+// fades in as encoders catch up.
 const (
 	PriVisible = 0
 	PriAhead   = 1
@@ -64,8 +74,10 @@ const (
 type Pool struct {
 	cfg config.AppConfig
 
-	ffVis, ffAhd chan ffJob
-	encVis, encAhd chan encJob
+	// Four-tier priority queues per stage. See the Priority constants for
+	// the (kind, pri) → queue index mapping.
+	ffQ  [4]chan ffJob
+	encQ [4]chan encJob
 
 	inflight      sync.Map
 	inflightCount atomic.Int64
@@ -117,14 +129,16 @@ func New(cfg config.AppConfig, onFFReady, onEncReady func()) *Pool {
 	)
 	p := &Pool{
 		cfg:        cfg,
-		ffVis:      make(chan ffJob, queueCap),
-		ffAhd:      make(chan ffJob, queueCap),
-		encVis:     make(chan encJob, queueCap),
-		encAhd:     make(chan encJob, queueCap),
 		onFFReady:  onFFReady,
 		onEncReady: onEncReady,
 		tileLRU:    newLRU(encCacheCap),
 		animLRU:    newLRU(encCacheCap),
+	}
+	for i := range p.ffQ {
+		p.ffQ[i] = make(chan ffJob, queueCap)
+	}
+	for i := range p.encQ {
+		p.encQ[i] = make(chan encJob, queueCap)
 	}
 	for i := 0; i < ff; i++ {
 		go p.ffmpegWorker()
@@ -133,6 +147,31 @@ func New(cfg config.AppConfig, onFFReady, onEncReady func()) *Pool {
 		go p.encodeWorker()
 	}
 	return p
+}
+
+// ffQueueIdx and encQueueIdx map a (kind, pri) tuple onto the strictly
+// ordered priority slots. Stills come before GIFs; visible comes before
+// look-ahead.
+func ffQueueIdx(kind Kind, pri int) int {
+	base := 0
+	if kind == KindGif {
+		base = 2
+	}
+	if pri == PriAhead {
+		return base + 1
+	}
+	return base
+}
+
+func encQueueIdx(isAnim bool, pri int) int {
+	base := 0
+	if isAnim {
+		base = 2
+	}
+	if pri == PriAhead {
+		return base + 1
+	}
+	return base
 }
 
 // Inflight returns the number of jobs currently queued or executing.
@@ -150,20 +189,41 @@ func clamp(v, lo, hi int) int {
 	return v
 }
 
-// ffmpegWorker pulls one ffmpeg job at a time. Visible queue has strict
-// priority: a non-blocking probe happens first, and only when the visible
-// channel is empty does the worker fall back to the regular two-way select.
+// ffmpegWorker pulls one ffmpeg job at a time, draining the four
+// priority queues strictly top-down via nested non-blocking probes.
+// Only when every higher-priority queue is empty will the worker block
+// on the next tier.
 func (p *Pool) ffmpegWorker() {
 	for {
 		select {
-		case j := <-p.ffVis:
+		case j := <-p.ffQ[0]:
 			p.runFF(j)
 		default:
 			select {
-			case j := <-p.ffVis:
+			case j := <-p.ffQ[0]:
 				p.runFF(j)
-			case j := <-p.ffAhd:
+			case j := <-p.ffQ[1]:
 				p.runFF(j)
+			default:
+				select {
+				case j := <-p.ffQ[0]:
+					p.runFF(j)
+				case j := <-p.ffQ[1]:
+					p.runFF(j)
+				case j := <-p.ffQ[2]:
+					p.runFF(j)
+				default:
+					select {
+					case j := <-p.ffQ[0]:
+						p.runFF(j)
+					case j := <-p.ffQ[1]:
+						p.runFF(j)
+					case j := <-p.ffQ[2]:
+						p.runFF(j)
+					case j := <-p.ffQ[3]:
+						p.runFF(j)
+					}
+				}
 			}
 		}
 	}
@@ -209,12 +269,8 @@ func (p *Pool) Request(path string, kind Kind, bucket, pri int) {
 	p.inflightCount.Add(1)
 
 	j := ffJob{path: path, kind: kind, bucket: bucket, inflightKey: key}
-	ch := p.ffAhd
-	if pri == PriVisible {
-		ch = p.ffVis
-	}
 	select {
-	case ch <- j:
+	case p.ffQ[ffQueueIdx(kind, pri)] <- j:
 	default:
 		// Queue full: drop the request. Renderer will re-issue on the
 		// next frame. Without this drop a busy scan could deadlock the
@@ -277,12 +333,8 @@ func (p *Pool) scheduleTileEncode(thumbPath string, key tileKey, pri int) {
 		tileK:       key,
 		inflightKey: jkey,
 	}
-	ch := p.encAhd
-	if pri == PriVisible {
-		ch = p.encVis
-	}
 	select {
-	case ch <- j:
+	case p.encQ[encQueueIdx(false, pri)] <- j:
 	default:
 		p.inflight.Delete(jkey)
 		p.inflightCount.Add(-1)
@@ -329,31 +381,47 @@ func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey, pri int)
 		animK:       key,
 		inflightKey: jkey,
 	}
-	ch := p.encAhd
-	if pri == PriVisible {
-		ch = p.encVis
-	}
 	select {
-	case ch <- j:
+	case p.encQ[encQueueIdx(true, pri)] <- j:
 	default:
 		p.inflight.Delete(jkey)
 		p.inflightCount.Add(-1)
 	}
 }
 
-// encodeWorker mirrors ffmpegWorker: priority drain of the visible queue
-// before the ahead queue.
+// encodeWorker mirrors ffmpegWorker: strict top-down drain of the four
+// priority queues.
 func (p *Pool) encodeWorker() {
 	for {
 		select {
-		case j := <-p.encVis:
+		case j := <-p.encQ[0]:
 			p.runEncode(j)
 		default:
 			select {
-			case j := <-p.encVis:
+			case j := <-p.encQ[0]:
 				p.runEncode(j)
-			case j := <-p.encAhd:
+			case j := <-p.encQ[1]:
 				p.runEncode(j)
+			default:
+				select {
+				case j := <-p.encQ[0]:
+					p.runEncode(j)
+				case j := <-p.encQ[1]:
+					p.runEncode(j)
+				case j := <-p.encQ[2]:
+					p.runEncode(j)
+				default:
+					select {
+					case j := <-p.encQ[0]:
+						p.runEncode(j)
+					case j := <-p.encQ[1]:
+						p.runEncode(j)
+					case j := <-p.encQ[2]:
+						p.runEncode(j)
+					case j := <-p.encQ[3]:
+						p.runEncode(j)
+					}
+				}
 			}
 		}
 	}

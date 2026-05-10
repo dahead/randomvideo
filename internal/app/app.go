@@ -11,10 +11,18 @@ import (
 	"randomvideo/internal/cache"
 	"randomvideo/internal/config"
 	"randomvideo/internal/genqueue"
+	"randomvideo/internal/hd"
 	"randomvideo/internal/logger"
 	"randomvideo/internal/scan"
 	"randomvideo/internal/term"
 )
+
+func errStr(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
 
 // Run starts the TUI rooted at rootPath and blocks until the user quits.
 //
@@ -46,7 +54,26 @@ func Run(rootPath string, cfg config.AppConfig) error {
 	if !ok {
 		pxW, pxH = 8, 16
 	}
-	logger.Logf("term: cell pixel size = %dx%d (detected=%v)", pxW, pxH, ok)
+	logger.Event("term_cellsize",
+		logger.F("px_w", pxW),
+		logger.F("px_h", pxH),
+		logger.F("detected", ok),
+	)
+
+	// Detect the terminal's inline-image protocol BEFORE starting the
+	// input pump. rasterm.IsKittyCapable / IsItermCapable / IsSixelCapable
+	// query the TTY and read the response bytes directly; if the pump is
+	// already draining stdin, those bytes never reach rasterm and detect
+	// silently returns ProtoNone — at which point the grid view falls
+	// back to text tiles and no thumbnails render.
+	proto, derr := hd.Detect()
+	hdSt.protocol = proto
+	hdSt.detectErr = derr
+	hdSt.detected = true
+	logger.Event("hd_detect",
+		logger.F("protocol", proto.String()),
+		logger.F("error", errStr(derr)),
+	)
 
 	a := &App{
 		cfg:      cfg,

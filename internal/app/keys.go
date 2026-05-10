@@ -157,7 +157,7 @@ func (a *App) handleDirInputKey(e term.KeyEvent) bool {
 
 func (a *App) handleHistoryKey(e term.KeyEvent) bool {
 	switch e.Key {
-	case "esc", "q":
+	case "esc":
 		if a.initialPicker {
 			a.mode = modeDirInput
 			a.dirInputValue = ""
@@ -171,12 +171,12 @@ func (a *App) handleHistoryKey(e term.KeyEvent) bool {
 		a.dirInputValue = ""
 		a.dirInputCursor = 0
 		return false
-	case "up", "k":
+	case "up":
 		if a.historyCursor > 0 {
 			a.historyCursor--
 		}
 		return false
-	case "down", "j":
+	case "down":
 		if a.historyCursor < len(a.historyDirs)-1 {
 			a.historyCursor++
 		}
@@ -190,10 +190,10 @@ func (a *App) handleHistoryKey(e term.KeyEvent) bool {
 
 func (a *App) handleConfirmDeleteKey(e term.KeyEvent) bool {
 	switch e.Key {
-	case "y", "Y", "enter":
+	case "enter":
 		a.performDelete()
 		return false
-	case "n", "N", "esc", "q":
+	case "esc":
 		a.deleteTarget = ""
 		a.deletePermanent = false
 		a.mode = a.prevMode
@@ -204,7 +204,7 @@ func (a *App) handleConfirmDeleteKey(e term.KeyEvent) bool {
 
 func (a *App) handleHDPreviewKey(e term.KeyEvent) bool {
 	switch e.Key {
-	case "esc", "q", "h", "H", "enter":
+	case "esc", "f8", "enter":
 		a.exitHDPreview()
 		return false
 	case "left":
@@ -224,13 +224,15 @@ func (a *App) handleHDPreviewKey(e term.KeyEvent) bool {
 }
 
 func (a *App) handleBrowseKey(e term.KeyEvent) bool {
-	// Global cross-mode shortcuts first.
+	// All shortcuts are F-keys, modifier-arrows or Enter/Esc/Tab/Del.
+	// Plain letters and symbols deliberately do nothing here so future
+	// filter/path inputs can stay free.
 	switch e.Key {
 	case "f1":
 		a.prevMode = a.mode
 		a.mode = modeHelp
 		return false
-	case "i":
+	case "f2":
 		a.prevMode = a.mode
 		a.mode = modeOverlay
 		return false
@@ -248,15 +250,30 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 		a.searchInput = ""
 		a.searchCursorPos = 0
 		return false
+	case "f5":
+		a.searchInput = ""
+		a.searchCursorPos = 0
+		a.startScan("")
+		return false
+	case "f6":
+		a.openManager()
+		return false
 	case "f7":
 		a.openHistory()
 		return false
-	}
-
-	// Browse-only shortcuts.
-	switch e.Key {
-	case "q":
-		return true
+	case "f8":
+		a.enterHDPreview()
+		return false
+	case "f9":
+		a.openRandom()
+		return false
+	case "f10":
+		a.shuffle()
+		return false
+	case "f11":
+		a.sortMode = nextSortMode(a.sortMode)
+		a.applySort()
+		return false
 	case "esc":
 		a.cancelScan()
 		a.loading = false
@@ -276,50 +293,29 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	case "enter":
 		a.openSelected()
 		return false
-	case "r", "R":
-		a.openRandom()
-		return false
-	case "s", "S":
-		a.shuffle()
-		return false
-	case "o", "O":
-		a.sortMode = nextSortMode(a.sortMode)
-		a.applySort()
-		return false
-	case "h", "H":
-		a.enterHDPreview()
-		return false
 	case "delete":
 		a.requestDelete(false)
 		return false
 	case "shift+delete":
 		a.requestDelete(true)
 		return false
-	case "f5":
-		a.searchInput = ""
-		a.searchCursorPos = 0
-		a.startScan("")
+	case "ctrl+up":
+		a.bumpZoom(+1)
 		return false
-	case "f6":
-		a.openManager()
+	case "ctrl+down":
+		a.bumpZoom(-1)
 		return false
-	case "-":
-		if a.gridCols > minGridCols {
-			a.gridCols--
-			a.invalidateGrid()
-		}
-		return false
-	case "=", "+":
+	case "ctrl+right":
 		if a.gridCols < maxGridCols {
 			a.gridCols++
 			a.invalidateGrid()
 		}
 		return false
-	case "[":
-		a.bumpZoom(-1)
-		return false
-	case "]":
-		a.bumpZoom(+1)
+	case "ctrl+left":
+		if a.gridCols > minGridCols {
+			a.gridCols--
+			a.invalidateGrid()
+		}
 		return false
 	}
 
@@ -366,12 +362,12 @@ func (a *App) bumpZoom(direction int) {
 
 func (a *App) handleListNav(e term.KeyEvent) bool {
 	switch e.Key {
-	case "up", "k":
+	case "up":
 		if a.cursor > 0 {
 			a.cursor--
 			a.adjustListOffset()
 		}
-	case "down", "j":
+	case "down":
 		if a.cursor < len(a.files)-1 {
 			a.cursor++
 			a.adjustListOffset()
@@ -402,11 +398,11 @@ func (a *App) handleListNav(e term.KeyEvent) bool {
 
 func (a *App) handleGridNav(e term.KeyEvent) bool {
 	switch e.Key {
-	case "up", "k":
+	case "up":
 		if a.cursor >= a.gridCols {
 			a.cursor -= a.gridCols
 		}
-	case "down", "j":
+	case "down":
 		if a.cursor+a.gridCols < len(a.files) {
 			a.cursor += a.gridCols
 		}
@@ -414,7 +410,7 @@ func (a *App) handleGridNav(e term.KeyEvent) bool {
 		if a.cursor > 0 {
 			a.cursor--
 		}
-	case "right", "l":
+	case "right":
 		if a.cursor < len(a.files)-1 {
 			a.cursor++
 		}
