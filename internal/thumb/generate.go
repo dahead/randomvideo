@@ -33,12 +33,19 @@ func Generate(filePath string, cfg config.AppConfig, bucketW int) (string, error
 }
 
 // GenerateGif produces an animated GIF preview for a video file at the
-// requested bucket width and explicit frame count. The frame count is a
-// per-call parameter (not read from cfg) so the same code path serves
-// both the lo (5-frame, fast first paint) and hi (10-frame, smooth
-// upgrade) stages — they share the encoder, only the cache path and
-// the ffmpeg `fps=` denominator differ. Returns an error for non-video
-// files.
+// requested bucket width and explicit frame count. The N frames are
+// distributed evenly across (5%, 95%) of the total video duration so a
+// 30-min video shows representative stills from beginning, middle, and
+// end — not just the first 3 s.
+//
+// Implementation is multi-pass: each frame is extracted by an
+// individual ffmpeg call with input-side seek (`-ss` before `-i`) so
+// each one keyframe-snaps and decodes ~one frame. A final ffmpeg call
+// stitches the PNGs into a GIF via the concat demuxer + palettegen.
+// Total runtime scales with N + duration's keyframe spacing, NOT with
+// duration itself, so a 2-h video isn't materially slower than a 5-min
+// one. (A single-pass approach with `fps=N/duration` is ~600× slower
+// because it forces ffmpeg to decode the whole video.)
 func GenerateGif(filePath string, cfg config.AppConfig, bucketW, frames int) (string, error) {
 	out := cache.GifPath(filePath, bucketW, frames)
 	if _, err := os.Stat(out); err == nil {
@@ -67,44 +74,96 @@ func GenerateGif(filePath string, cfg config.AppConfig, bucketW, frames int) (st
 	if err != nil {
 		return "", fmt.Errorf("duration parse failed: %w", err)
 	}
-	ss := fmt.Sprintf("%.2f", duration*0.1)
-	clip := 3.0
-	if duration*0.8 < clip {
-		clip = duration * 0.8
-		if clip < 0.5 {
-			clip = 0.5
-		}
-	}
 
 	if frames <= 0 {
 		frames = config.DefaultGifMaxFrames
 	}
 
-	// Quality first: scale to the requested bucket (no halving), full
-	// 256-colour palette. Per-file size limits are gone — total disk
-	// usage is bounded by the cache-cap in cache.EnforceLimits.
-	vf := fmt.Sprintf(
-		"fps=%d/%.2f,scale=%d:-2:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5",
-		frames, clip, bucketW,
-	)
-	cmd := exec.Command("ffmpeg", "-y",
-		"-ss", ss,
-		"-t", fmt.Sprintf("%.2f", clip),
-		"-i", filePath,
-		"-vf", vf,
+	// Sample window: skip the first/last 5% of the runtime to dodge
+	// intros, fade-outs and trailing black. For very short clips the
+	// margins collapse to 0 so we still cover the whole duration.
+	margin := 0.05
+	startT := duration * margin
+	endT := duration * (1 - margin)
+	if endT-startT < 0.5 {
+		startT = 0
+		endT = duration
+	}
+
+	timestamps := make([]float64, frames)
+	if frames == 1 {
+		timestamps[0] = (startT + endT) / 2
+	} else {
+		span := endT - startT
+		step := span / float64(frames-1)
+		for i := 0; i < frames; i++ {
+			timestamps[i] = startT + step*float64(i)
+		}
+	}
+
+	tmpDir, err := os.MkdirTemp("", "rvgif-")
+	if err != nil {
+		return "", fmt.Errorf("tmpdir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	// Phase 1: extract one PNG per timestamp via fast input-side seek.
+	// `-ss` before `-i` makes ffmpeg seek to the nearest keyframe and
+	// only decode forward to the requested frame — orders of magnitude
+	// faster than a full-video decode, at the cost of ±1 keyframe
+	// (typically <2 s) timestamp drift, which is fine for a preview.
+	for i, t := range timestamps {
+		framePath := filepath.Join(tmpDir, fmt.Sprintf("frame_%03d.png", i))
+		cmd := exec.Command("ffmpeg", "-y",
+			"-ss", fmt.Sprintf("%.3f", t),
+			"-i", filePath,
+			"-vframes", "1",
+			"-vf", fmt.Sprintf("scale=%d:-2:flags=lanczos", bucketW),
+			framePath,
+		)
+		if err := cmd.Run(); err != nil {
+			return "", fmt.Errorf("ffmpeg gif frame %d (t=%.2f): %w", i, t, err)
+		}
+	}
+
+	// Phase 2: stitch the PNGs into the gif via the concat demuxer.
+	// Each frame holds for `frameHold` seconds — split evenly across
+	// a ~3 s loop so the gif feels lively regardless of frame count.
+	const totalLoopS = 3.0
+	frameHold := totalLoopS / float64(frames)
+	listPath := filepath.Join(tmpDir, "list.txt")
+	var listBuf strings.Builder
+	for i := 0; i < frames; i++ {
+		fmt.Fprintf(&listBuf, "file 'frame_%03d.png'\n", i)
+		fmt.Fprintf(&listBuf, "duration %.3f\n", frameHold)
+	}
+	// concat demuxer requires the last file to be repeated without a
+	// duration line — otherwise the final frame is dropped.
+	fmt.Fprintf(&listBuf, "file 'frame_%03d.png'\n", frames-1)
+	if err := os.WriteFile(listPath, []byte(listBuf.String()), 0644); err != nil {
+		return "", fmt.Errorf("write concat list: %w", err)
+	}
+
+	concat := exec.Command("ffmpeg", "-y",
+		"-f", "concat",
+		"-safe", "0",
+		"-i", listPath,
+		"-vf", "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5",
 		"-loop", "0",
 		out,
 	)
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("ffmpeg gif failed: %w", err)
+	if err := concat.Run(); err != nil {
+		return "", fmt.Errorf("ffmpeg gif concat: %w", err)
 	}
 	if st, statErr := os.Stat(out); statErr == nil {
 		logger.Event("gif_generated",
 			logger.F("path", filePath),
 			logger.F("out", out),
 			logger.F("bucket_w", bucketW),
-			logger.F("clip_s", clip),
+			logger.F("duration_s", duration),
+			logger.F("span_s", endT-startT),
 			logger.F("frames", frames),
+			logger.F("frame_hold_s", frameHold),
 			logger.F("size_b", st.Size()),
 		)
 	}
