@@ -244,13 +244,17 @@ func (a *App) loop() error {
 			if a.pool != nil {
 				st := a.pool.Stats()
 				fields = append(fields,
-					logger.F("ff_run", st.FFRunning),
-					logger.F("ff_done", st.FFDone),
+					logger.F("thumb_ff_inflight", st.ThumbFFInflight),
+					logger.F("thumb_ff_done", st.ThumbFFDone),
+					logger.F("gif_ff_inflight", st.GifFFInflight),
+					logger.F("gif_ff_done", st.GifFFDone),
+					logger.F("tile_enc_inflight", st.TileEncInflight),
+					logger.F("tile_enc_done", st.TileEncDone),
+					logger.F("anim_enc_inflight", st.AnimEncInflight),
+					logger.F("anim_enc_done", st.AnimEncDone),
 					logger.F("ff_failed", st.FFFailed),
-					logger.F("enc_run", st.EncRunning),
-					logger.F("enc_done", st.EncDone),
 					logger.F("enc_failed", st.EncFailed),
-					logger.F("inflight", st.InflightTot),
+					logger.F("inflight_total", st.InflightTot),
 				)
 			}
 			logger.Event("loop_heartbeat", fields...)

@@ -19,11 +19,19 @@ const (
 	MaxLastDirs          = 10
 	DefaultGridZoom      = 6
 
-	// GIF preview budget: small enough that the kitty animation protocol
-	// transmits the whole stream in a few frames without choking the TTY.
-	// Both are clamped to sane minimums in Load().
+	// GIF preview frame count. Per-file size limits are gone — disk
+	// cache caps below (DefaultThumbCacheGB / DefaultGifCacheGB) bound
+	// total disk usage instead. Cleaner than fighting palette + LZW
+	// in ffmpeg, and lets the renderer ship higher-quality anims
+	// during idle without artificial limits.
 	DefaultGifMaxFrames = 5
-	DefaultGifMaxKB     = 100
+
+	// Disk cache caps — total bytes for thumbnail / gif files in
+	// ~/.rv_cache/thumbs. When a cap is exceeded after a write, the
+	// oldest files of that kind are deleted. Configurable, can be set
+	// to 0 to disable eviction.
+	DefaultThumbCacheGB = 2
+	DefaultGifCacheGB   = 5
 )
 
 // GridZoomSteps lists the discrete cell-row heights selectable via the
@@ -84,7 +92,8 @@ type AppConfig struct {
 	GridZoom        int      `json:"grid_zoom"`
 	MaxLastDirs     int      `json:"max_last_dirs"`
 	GifMaxFrames    int      `json:"gif_max_frames"`
-	GifMaxKB        int      `json:"gif_max_kb"`
+	ThumbCacheGB    int      `json:"thumb_cache_gb"`
+	GifCacheGB      int      `json:"gif_cache_gb"`
 }
 
 func (c AppConfig) AllExtensions() map[string]bool {
@@ -145,7 +154,8 @@ func defaultConfig() AppConfig {
 		GridZoom:        DefaultGridZoom,
 		MaxLastDirs:     MaxLastDirs,
 		GifMaxFrames:    DefaultGifMaxFrames,
-		GifMaxKB:        DefaultGifMaxKB,
+		ThumbCacheGB:    DefaultThumbCacheGB,
+		GifCacheGB:      DefaultGifCacheGB,
 	}
 }
 
@@ -190,8 +200,11 @@ func Load() AppConfig {
 	if cfg.GifMaxFrames <= 0 {
 		cfg.GifMaxFrames = DefaultGifMaxFrames
 	}
-	if cfg.GifMaxKB <= 0 {
-		cfg.GifMaxKB = DefaultGifMaxKB
+	if cfg.ThumbCacheGB < 0 {
+		cfg.ThumbCacheGB = DefaultThumbCacheGB
+	}
+	if cfg.GifCacheGB < 0 {
+		cfg.GifCacheGB = DefaultGifCacheGB
 	}
 	SetMaxLastDirsLimit(cfg.MaxLastDirs)
 	logger.Event("config_loaded",
@@ -199,7 +212,8 @@ func Load() AppConfig {
 		logger.F("grid_zoom", cfg.GridZoom),
 		logger.F("max_last_dirs", cfg.MaxLastDirs),
 		logger.F("gif_max_frames", cfg.GifMaxFrames),
-		logger.F("gif_max_kb", cfg.GifMaxKB),
+		logger.F("thumb_cache_gb", cfg.ThumbCacheGB),
+		logger.F("gif_cache_gb", cfg.GifCacheGB),
 		logger.F("video_extensions", cfg.VideoExtensions),
 		logger.F("image_extensions", cfg.ImageExtensions),
 	)

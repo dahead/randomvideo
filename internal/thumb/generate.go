@@ -79,27 +79,13 @@ func GenerateGif(filePath string, cfg config.AppConfig, bucketW int) (string, er
 	if frames <= 0 {
 		frames = config.DefaultGifMaxFrames
 	}
-	maxKB := cfg.GifMaxKB
-	if maxKB <= 0 {
-		maxKB = config.DefaultGifMaxKB
-	}
 
-	// GIFs are only used as motion previews — kitty rescales them to the
-	// cell box anyway, so we cap the source width and palette to keep
-	// every GIF in the cfg.GifMaxKB budget. ffmpeg's -fs flag is not a
-	// reliable stop for GIF (palette + LZW only know the final size at
-	// flush), so we control it from the input side instead.
-	gifW := bucketW / 2
-	if gifW < 160 {
-		gifW = 160
-	}
-
-	// fps=N/clip → exactly N frames spread across the clip duration.
-	// max_colors=32 halves the palette versus the default 256 and keeps
-	// the GIF small without visibly hurting a 5-frame teaser.
+	// Quality first: scale to the requested bucket (no halving), full
+	// 256-colour palette. Per-file size limits are gone — total disk
+	// usage is bounded by the cache-cap in cache.EnforceLimits.
 	vf := fmt.Sprintf(
-		"fps=%d/%.2f,scale=%d:-2:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=32[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5",
-		frames, clip, gifW,
+		"fps=%d/%.2f,scale=%d:-2:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5",
+		frames, clip, bucketW,
 	)
 	cmd := exec.Command("ffmpeg", "-y",
 		"-ss", ss,
@@ -113,18 +99,13 @@ func GenerateGif(filePath string, cfg config.AppConfig, bucketW int) (string, er
 		return "", fmt.Errorf("ffmpeg gif failed: %w", err)
 	}
 	if st, statErr := os.Stat(out); statErr == nil {
-		size := st.Size()
-		over := size > int64(maxKB)*1024
 		logger.Event("gif_generated",
 			logger.F("path", filePath),
 			logger.F("out", out),
-			logger.F("source_w", bucketW),
-			logger.F("gif_w", gifW),
+			logger.F("bucket_w", bucketW),
 			logger.F("clip_s", clip),
 			logger.F("frames", frames),
-			logger.F("size_b", size),
-			logger.F("budget_b", maxKB*1024),
-			logger.F("over_budget", over),
+			logger.F("size_b", st.Size()),
 		)
 	}
 	return out, nil

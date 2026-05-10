@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"randomvideo/internal/config"
@@ -70,4 +71,72 @@ func GifPath(filePath string, bucketW int) string {
 	hash := sha256.Sum256([]byte(filePath))
 	hashStr := hex.EncodeToString(hash[:16])
 	return filepath.Join(config.ThumbsDir(), fmt.Sprintf("%s_w%d.gif", hashStr, bucketW))
+}
+
+// fileMeta describes one cache entry — used by EnforceLimits to age out
+// the oldest files when the cap is breached.
+type fileMeta struct {
+	path  string
+	size  int64
+	mtime int64
+}
+
+// EnforceLimits trims the on-disk cache so total .jpg bytes ≤ thumbCapGB
+// and total .gif bytes ≤ gifCapGB. Oldest files (by mtime) are deleted
+// first. A cap of 0 disables enforcement for that kind. Safe to call
+// frequently — it only walks the cache dir once per call and bails
+// early when nothing needs trimming.
+func EnforceLimits(thumbCapGB, gifCapGB int) {
+	dir := config.ThumbsDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var thumbs, gifs []fileMeta
+	var thumbBytes, gifBytes int64
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		fm := fileMeta{
+			path:  filepath.Join(dir, name),
+			size:  info.Size(),
+			mtime: info.ModTime().UnixNano(),
+		}
+		switch {
+		case strings.HasSuffix(name, ".jpg"):
+			thumbs = append(thumbs, fm)
+			thumbBytes += fm.size
+		case strings.HasSuffix(name, ".gif"):
+			gifs = append(gifs, fm)
+			gifBytes += fm.size
+		}
+	}
+	evict(thumbs, thumbBytes, int64(thumbCapGB)*1024*1024*1024)
+	evict(gifs, gifBytes, int64(gifCapGB)*1024*1024*1024)
+}
+
+func evict(files []fileMeta, total, cap int64) {
+	if cap <= 0 || total <= cap {
+		return
+	}
+	// Sort oldest first.
+	for i := 1; i < len(files); i++ {
+		for j := i; j > 0 && files[j-1].mtime > files[j].mtime; j-- {
+			files[j-1], files[j] = files[j], files[j-1]
+		}
+	}
+	for _, f := range files {
+		if total <= cap {
+			break
+		}
+		if err := os.Remove(f.path); err == nil {
+			total -= f.size
+		}
+	}
 }

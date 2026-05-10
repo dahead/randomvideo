@@ -35,11 +35,13 @@ const (
 
 // reservedBottomRows is the number of rows the renderer reserves at the
 // bottom of the screen across all browse modes:
-//   row a.rows     — カタカナ identity strip (writeStatusFooter)
+//   row a.rows     — blank (was identity strip; identity removed,
+//                    LED indicators in top-right carry the state)
 //   row a.rows-1   — error message (when present)
 //   row a.rows-2   — footer hint (listFooterHint)
-//   row a.rows-3   — activity strip (LEDs + "creating thumbnail …")
-const reservedBottomRows = 4
+//   row a.rows-3   — blank spacer (visual breathing room)
+//   row a.rows-4   — activity strip (dim grey "what's running")
+const reservedBottomRows = 5
 
 // Style helpers. accent/accentB use yellow (primary); the *2 family uses
 // cyan; danger uses magenta. dimStyle and bold remain neutral.
@@ -72,19 +74,15 @@ const colRed = "\x1b[38;5;196m"
 // indicatorStrip is the tri-dot status group that lives at the top
 // right of every screen. Three coloured ● bullets, no letters:
 //
-//	pos 1 = SCAN          red=not started, yellow=in progress, green=done
-//	pos 2 = CACHE (ffmpeg) red=not started, yellow=in progress, green=done
-//	pos 3 = THUMB (encode) red=not started, yellow=in progress, green=done
+//	pos 1 = SCAN   red=not started, yellow=in progress, green=done
+//	pos 2 = THUMB  ffmpeg-thumb + tile-encode combined
+//	pos 3 = GIF    ffmpeg-gif    + anim-encode combined
 //
 // Strict semantics:
 //   - red    = nothing has happened yet for this stage
 //   - yellow = at least one job is queued or running RIGHT NOW
 //   - green  = no jobs queued or running AND at least one job has
 //              completed successfully → safe to call "done"
-//
-// Done>0 alone is misleading because the visible/look-ahead scheduler
-// keeps re-queueing as the user scrolls; the LED would briefly show
-// green between jobs even though more work is on its way.
 func (a *App) indicatorStrip() string {
 	scanCol := colRed
 	if a.loading {
@@ -92,55 +90,59 @@ func (a *App) indicatorStrip() string {
 	} else if len(a.files) > 0 {
 		scanCol = colGreen
 	}
-	cacheCol := colRed
-	encCol := colRed
+	thumbCol := colRed
+	gifCol := colRed
 	if a.pool != nil {
 		st := a.pool.Stats()
+		thumbInflight := st.ThumbFFInflight + st.TileEncInflight
+		thumbDone := st.ThumbFFDone + st.TileEncDone
 		switch {
-		case st.FFInflight > 0:
-			cacheCol = colYellow
-		case st.FFDone > 0:
-			cacheCol = colGreen
+		case thumbInflight > 0:
+			thumbCol = colYellow
+		case thumbDone > 0:
+			thumbCol = colGreen
 		}
+		gifInflight := st.GifFFInflight + st.AnimEncInflight
+		gifDone := st.GifFFDone + st.AnimEncDone
 		switch {
-		case st.EncInflight > 0:
-			encCol = colYellow
-		case st.EncDone > 0:
-			encCol = colGreen
+		case gifInflight > 0:
+			gifCol = colYellow
+		case gifDone > 0:
+			gifCol = colGreen
 		}
 	}
 	return scanCol + "●" + styleReset + " " +
-		cacheCol + "●" + styleReset + " " +
-		encCol + "●" + styleReset
+		thumbCol + "●" + styleReset + " " +
+		gifCol + "●" + styleReset
 }
 
 // activityLine produces the one-line "what is the pool doing right
 // now" message that sits just above the shortcut hint footer. Returns
-// "" when nothing of interest is happening, so the caller can skip it.
+// "" when nothing is happening. All-grey styling so it doesn't fight
+// the yellow accent the LEDs and brackets already use.
 func (a *App) activityLine() string {
 	if a.loading {
-		return colYellow + ">>> " + section("indexing") +
-			dimStyle(fmt.Sprintf("  %s  %d found", a.rootPath, len(a.files))) +
-			styleReset
+		return dimStyle(fmt.Sprintf("indexing  %s  %d found", a.rootPath, len(a.files)))
 	}
 	if a.pool == nil {
 		return ""
 	}
 	st := a.pool.Stats()
 	lj := a.pool.LastJob()
-	if st.FFRunning == 0 && st.EncRunning == 0 {
+	totalInflight := st.ThumbFFInflight + st.GifFFInflight + st.TileEncInflight + st.AnimEncInflight
+	if totalInflight == 0 {
 		return ""
 	}
 	var counter string
 	switch lj.Kind {
 	case "thumb":
-		counter = fmt.Sprintf("thumb %d/%d", st.FFDone+1, len(a.files))
+		counter = fmt.Sprintf("thumb %d/%d", st.ThumbFFDone+1, len(a.files))
 	case "gif":
-		counter = fmt.Sprintf("gif %d/%d", st.FFDone+1, len(a.files))
+		counter = fmt.Sprintf("gif %d/%d", st.GifFFDone+1, len(a.files))
 	case "tile":
-		counter = fmt.Sprintf("encode-tile %d", st.EncDone+1)
+		counter = fmt.Sprintf("encode-tile %d", st.TileEncDone+1)
 	case "anim":
-		counter = fmt.Sprintf("encode-anim %d", st.EncDone+1)
+		counter = fmt.Sprintf("encode-anim %d", st.AnimEncDone+1)
 	default:
 		counter = "working"
 	}
@@ -155,7 +157,7 @@ func (a *App) activityLine() string {
 	if len(name) > max {
 		name = name[:max-1] + "…"
 	}
-	return colYellow + ">>> " + counter + ": " + styleReset + dimStyle(name)
+	return dimStyle(counter + ":  " + name)
 }
 
 // writeIndicators paints the tri-dot LED status group right-aligned on
@@ -176,10 +178,13 @@ func (a *App) writeIndicators(b *strings.Builder) {
 	b.WriteString(leds)
 }
 
-// writeActivity paints the activity strip — a centred yellow "what is
-// the pool doing" message — into the row just above the shortcut footer.
-// LEDs are now anchored to row 1, not next to the activity text.
+// writeActivity paints the centred "what is the pool doing" message
+// into the row just above the shortcut footer. The whole line is
+// cleared first (ESC[2K) so a previous, longer message doesn't leave
+// trailing characters on screen. Plain dim grey, no accent colour.
 func (a *App) writeActivity(b *strings.Builder, row int) {
+	b.WriteString(term.MoveTo(row, 1))
+	b.WriteString(term.ClearLine)
 	msg := a.activityLine()
 	if msg == "" {
 		return
@@ -257,40 +262,30 @@ func (a *App) render() {
 	}
 
 	// LEDs go on the very top row (right-aligned), activity strip sits
-	// one row above the shortcut hint footer. Both only make sense in
-	// the browse modes where the screen actually has chrome around it;
-	// modal cards centre themselves on top of an empty backdrop and
-	// would clash with these elements.
+	// two rows above the shortcut hint footer (with a blank spacer
+	// between them so the activity text isn't crammed against the hint
+	// line). Both only make sense in browse modes — modal cards centre
+	// themselves on top of an empty backdrop.
 	switch a.mode {
 	case modeList, modeGrid:
 		a.writeIndicators(&b)
-		a.writeActivity(&b, a.rows-3)
+		a.writeActivity(&b, a.rows-4)
 	}
 	a.writeStatusFooter(&b)
 
 	a.t.WriteString(b.String())
 }
 
-// writeStatusFooter paints the bottom-most line of the screen with the
-// CP2077-style identity strip. ASCII only — Iosevka renders without CJK
-// glyphs, so the previous カタカナ marker showed as garbage in the user's
-// session.
-//
-// Format: "<<NCPD>> // RANDOMVIDEO // [STATE]"
-// State reflects the current activity (READY / SCAN / ERR).
+// writeStatusFooter is intentionally a no-op. The user removed the
+// "<<NCPD>> // RANDOMVIDEO // [STATE]" identity strip — the three LED
+// indicators in the top-right convey the same information without
+// burning a row at the bottom. Kept as a function so the call site in
+// render() stays stable.
 func (a *App) writeStatusFooter(b *strings.Builder) {
-	state := "READY"
-	stateCol := colGreen
-	if a.errorMessage != "" {
-		state = "ERR"
-		stateCol = colMagenta
-	} else if a.loading {
-		state = "SCAN"
-		stateCol = colYellow
-	}
-	left := dimStyle("<<NCPD>>") + dimStyle(" // ") + cyanS("RANDOMVIDEO") + dimStyle(" // ") +
-		colYellow + "[" + styleReset + stateCol + state + styleReset + colYellow + "]" + styleReset
-	a.writeLineAt(b, a.rows, left)
+	// Clear the row in case an older build left content there during
+	// the same session (resize, mode swap).
+	b.WriteString(term.MoveTo(a.rows, 1))
+	b.WriteString(term.ClearLine)
 }
 
 // writeLineAt positions the cursor at (row, 1) and writes a single line,
@@ -933,12 +928,18 @@ func (a *App) drawCenteredCard(b *strings.Builder, title string, lines []string,
 }
 
 func (a *App) renderOverlay(b *strings.Builder) {
-	switch a.prevMode {
-	case modeGrid:
-		a.renderGrid(b)
-	default:
-		a.renderList(b)
+	// Don't re-render the underlying grid here: re-emitting the kitty
+	// images would push them on top of the overlay card (they live in
+	// kitty's image layer, above plain text). Wipe images and paint
+	// only a minimal backdrop so the card is the only thing visible.
+	if a.inlineHDEnabled() {
+		b.WriteString(hd.KittyDeleteAll())
+		// The next browse-mode render needs to re-emit cells from
+		// scratch, so reset the per-cell tracking.
+		a.emittedLayout = ""
+		a.emittedCells = nil
 	}
+	a.renderBackdrop(b)
 
 	rows := shortcutTable()
 	cardW := 0

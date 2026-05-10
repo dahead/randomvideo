@@ -93,19 +93,19 @@ type Pool struct {
 	animMu  sync.Mutex
 	animLRU *lruCache
 
-	// Live counters for the UI activity indicators.
-	// ffmpegInflight = queued+running ffmpeg jobs; ffmpegRunning is just
-	// the running subset. Same for encode. The renderer's "all done"
-	// LED needs the inflight=0 signal — Done>0 alone fires after a single
-	// completion which is misleading when many jobs are still queued.
-	ffmpegInflight atomic.Int32
-	encodeInflight atomic.Int32
-	ffmpegRunning  atomic.Int32
-	encodeRunning  atomic.Int32
-	ffmpegDone     atomic.Int64
-	encodeDone     atomic.Int64
-	ffmpegFailed   atomic.Int64
-	encodeFailed   atomic.Int64
+	// Live counters for the UI activity indicators. Split per-stage AND
+	// per-kind so the LEDs can distinguish "all thumbnails done, gifs
+	// still cooking" from a generic "encoder is idle".
+	thumbFFInflight atomic.Int32 // KindThumb queued+running
+	gifFFInflight   atomic.Int32 // KindGif   queued+running
+	thumbFFDone     atomic.Int64
+	gifFFDone       atomic.Int64
+	tileEncInflight atomic.Int32 // tile encode queued+running
+	animEncInflight atomic.Int32 // anim encode queued+running
+	tileEncDone     atomic.Int64
+	animEncDone     atomic.Int64
+	ffmpegFailed    atomic.Int64
+	encodeFailed    atomic.Int64
 
 	// Last job snapshot — what a worker started most recently. Read by
 	// the renderer once per frame for the "creating thumbnail/gif/…"
@@ -123,32 +123,51 @@ type LastJob struct {
 	Started time.Time
 }
 
-// Stats is a renderer-friendly snapshot of pool counters.
+// Stats is a renderer-friendly snapshot of pool counters split per
+// stage AND per kind so the UI's three LEDs (Scan / Thumb / Gif) can
+// tell "all thumbnails done, gifs still cooking" apart from a flat
+// "encoder is idle".
 type Stats struct {
-	FFInflight  int32 // queued + running ffmpeg jobs
-	FFRunning   int32 // currently executing ffmpeg jobs
-	FFDone      int64
-	FFFailed    int64
-	EncInflight int32 // queued + running encode jobs
-	EncRunning  int32 // currently executing encode jobs
-	EncDone     int64
-	EncFailed   int64
-	InflightTot int64
+	ThumbFFInflight int32 // KindThumb queued+running
+	GifFFInflight   int32 // KindGif   queued+running
+	ThumbFFDone     int64
+	GifFFDone       int64
+	TileEncInflight int32 // tile encode queued+running
+	AnimEncInflight int32 // anim encode queued+running
+	TileEncDone     int64
+	AnimEncDone     int64
+	FFFailed        int64
+	EncFailed       int64
+	InflightTot     int64
 }
 
 // Stats returns a snapshot of all live counters.
 func (p *Pool) Stats() Stats {
 	return Stats{
-		FFInflight:  p.ffmpegInflight.Load(),
-		FFRunning:   p.ffmpegRunning.Load(),
-		FFDone:      p.ffmpegDone.Load(),
-		FFFailed:    p.ffmpegFailed.Load(),
-		EncInflight: p.encodeInflight.Load(),
-		EncRunning:  p.encodeRunning.Load(),
-		EncDone:     p.encodeDone.Load(),
-		EncFailed:   p.encodeFailed.Load(),
-		InflightTot: p.inflightCount.Load(),
+		ThumbFFInflight: p.thumbFFInflight.Load(),
+		GifFFInflight:   p.gifFFInflight.Load(),
+		ThumbFFDone:     p.thumbFFDone.Load(),
+		GifFFDone:       p.gifFFDone.Load(),
+		TileEncInflight: p.tileEncInflight.Load(),
+		AnimEncInflight: p.animEncInflight.Load(),
+		TileEncDone:     p.tileEncDone.Load(),
+		AnimEncDone:     p.animEncDone.Load(),
+		FFFailed:        p.ffmpegFailed.Load(),
+		EncFailed:       p.encodeFailed.Load(),
+		InflightTot:     p.inflightCount.Load(),
 	}
+}
+
+// ThumbWorkInflight returns the combined "anything thumbnail-related is
+// in flight" count: ffmpeg-thumb + tile-encode. Drives the LED.
+func (p *Pool) ThumbWorkInflight() int32 {
+	return p.thumbFFInflight.Load() + p.tileEncInflight.Load()
+}
+
+// GifWorkInflight returns the combined "anything gif-related is in
+// flight" count: ffmpeg-gif + anim-encode. Drives the LED.
+func (p *Pool) GifWorkInflight() int32 {
+	return p.gifFFInflight.Load() + p.animEncInflight.Load()
 }
 
 // LastJob returns a copy of the most recent worker job description.
@@ -225,6 +244,19 @@ func New(cfg config.AppConfig, onFFReady, onEncReady func()) *Pool {
 	for i := 0; i < en; i++ {
 		go p.encodeWorker()
 	}
+	// Background cache-eviction goroutine: every 30 seconds it walks
+	// ~/.rv_cache/thumbs and trims oldest .jpg / .gif files past the
+	// configured caps. Cheap when below the limit (single readdir + a
+	// couple of stat-equivalents) and keeps disk usage bounded without
+	// having to think about it on the hot path.
+	go func() {
+		cache.EnforceLimits(cfg.ThumbCacheGB, cfg.GifCacheGB)
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for range t.C {
+			cache.EnforceLimits(cfg.ThumbCacheGB, cfg.GifCacheGB)
+		}
+	}()
 	return p
 }
 
@@ -310,7 +342,13 @@ func (p *Pool) ffmpegWorker() {
 
 func (p *Pool) runFF(j ffJob) {
 	defer p.inflightCount.Add(-1)
-	defer p.ffmpegInflight.Add(-1)
+	defer func() {
+		if j.kind == KindGif {
+			p.gifFFInflight.Add(-1)
+		} else {
+			p.thumbFFInflight.Add(-1)
+		}
+	}()
 	defer p.inflight.Delete(j.inflightKey)
 
 	kindLabel := "thumb"
@@ -318,8 +356,6 @@ func (p *Pool) runFF(j ffJob) {
 		kindLabel = "gif"
 	}
 	p.markJob(kindLabel, j.path)
-	p.ffmpegRunning.Add(1)
-	defer p.ffmpegRunning.Add(-1)
 
 	var err error
 	switch j.kind {
@@ -337,7 +373,11 @@ func (p *Pool) runFF(j ffJob) {
 		)
 		return
 	}
-	p.ffmpegDone.Add(1)
+	if j.kind == KindGif {
+		p.gifFFDone.Add(1)
+	} else {
+		p.thumbFFDone.Add(1)
+	}
 	if p.onFFReady != nil {
 		p.onFFReady()
 	}
@@ -376,7 +416,11 @@ func (p *Pool) Request(path string, kind Kind, bucket, pri int) {
 		return
 	}
 	p.inflightCount.Add(1)
-	p.ffmpegInflight.Add(1)
+	if kind == KindGif {
+		p.gifFFInflight.Add(1)
+	} else {
+		p.thumbFFInflight.Add(1)
+	}
 
 	j := ffJob{path: path, kind: kind, bucket: bucket, inflightKey: key}
 	select {
@@ -387,7 +431,11 @@ func (p *Pool) Request(path string, kind Kind, bucket, pri int) {
 		// scheduler on a full channel.
 		p.inflight.Delete(key)
 		p.inflightCount.Add(-1)
-		p.ffmpegInflight.Add(-1)
+		if kind == KindGif {
+			p.gifFFInflight.Add(-1)
+		} else {
+			p.thumbFFInflight.Add(-1)
+		}
 	}
 }
 
@@ -437,7 +485,7 @@ func (p *Pool) scheduleTileEncode(srcPath, thumbPath string, key tileKey, pri in
 		return
 	}
 	p.inflightCount.Add(1)
-	p.encodeInflight.Add(1)
+	p.tileEncInflight.Add(1)
 
 	j := encJob{
 		isAnim:      false,
@@ -451,7 +499,7 @@ func (p *Pool) scheduleTileEncode(srcPath, thumbPath string, key tileKey, pri in
 	default:
 		p.inflight.Delete(jkey)
 		p.inflightCount.Add(-1)
-		p.encodeInflight.Add(-1)
+		p.tileEncInflight.Add(-1)
 	}
 }
 
@@ -487,7 +535,7 @@ func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey, pri int)
 		return
 	}
 	p.inflightCount.Add(1)
-	p.encodeInflight.Add(1)
+	p.animEncInflight.Add(1)
 
 	j := encJob{
 		isAnim:      true,
@@ -501,7 +549,7 @@ func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey, pri int)
 	default:
 		p.inflight.Delete(jkey)
 		p.inflightCount.Add(-1)
-		p.encodeInflight.Add(-1)
+		p.animEncInflight.Add(-1)
 	}
 }
 
@@ -545,7 +593,13 @@ func (p *Pool) encodeWorker() {
 
 func (p *Pool) runEncode(j encJob) {
 	defer p.inflightCount.Add(-1)
-	defer p.encodeInflight.Add(-1)
+	defer func() {
+		if j.isAnim {
+			p.animEncInflight.Add(-1)
+		} else {
+			p.tileEncInflight.Add(-1)
+		}
+	}()
 	defer p.inflight.Delete(j.inflightKey)
 
 	kindLabel := "tile"
@@ -553,8 +607,6 @@ func (p *Pool) runEncode(j encJob) {
 		kindLabel = "anim"
 	}
 	p.markJob(kindLabel, j.fsPath)
-	p.encodeRunning.Add(1)
-	defer p.encodeRunning.Add(-1)
 
 	if j.isAnim {
 		g, err := hd.LoadGIF(j.fsPath)
@@ -589,6 +641,11 @@ func (p *Pool) runEncode(j encJob) {
 		p.animMu.Lock()
 		p.animLRU.put(j.animK, enc)
 		p.animMu.Unlock()
+		logger.Event("anim_encoded",
+			logger.F("path", j.fsPath),
+			logger.F("frames", len(frames)),
+			logger.F("seq_len", len(enc)),
+		)
 	} else {
 		img, err := hd.LoadImage(j.fsPath)
 		if err != nil {
@@ -614,7 +671,11 @@ func (p *Pool) runEncode(j encJob) {
 		p.tileLRU.put(j.tileK, enc)
 		p.tileMu.Unlock()
 	}
-	p.encodeDone.Add(1)
+	if j.isAnim {
+		p.animEncDone.Add(1)
+	} else {
+		p.tileEncDone.Add(1)
+	}
 	if p.onEncReady != nil {
 		p.onEncReady()
 	}
