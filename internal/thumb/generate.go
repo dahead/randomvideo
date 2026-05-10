@@ -127,10 +127,13 @@ func GenerateGif(filePath string, cfg config.AppConfig, bucketW, frames int) (st
 	}
 
 	// Phase 2: stitch the PNGs into the gif via the concat demuxer.
-	// Each frame holds for `frameHold` seconds — split evenly across
-	// a ~3 s loop so the gif feels lively regardless of frame count.
-	const totalLoopS = 3.0
-	frameHold := totalLoopS / float64(frames)
+	// Each frame holds for `frameHold` seconds — fixed at 1 s per
+	// frame so the loop length scales with frame count (5 frames =
+	// 5 s, 10 frames = 10 s). Matches the pacing of hover-preview
+	// gifs on YouTube / Pornhub / Tumblr — slow enough that each
+	// frame registers as its own moment, fast enough to clearly be
+	// "moving" rather than a slideshow.
+	const frameHold = 1.0
 	listPath := filepath.Join(tmpDir, "list.txt")
 	var listBuf strings.Builder
 	for i := 0; i < frames; i++ {
