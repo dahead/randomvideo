@@ -136,6 +136,12 @@ type App struct {
 	// reach the terminal.
 	imgReadySeq  atomic.Uint64
 	imgReadySeen uint64
+
+	// One-shot flag: set after the first time renderGridHD has actually
+	// drawn cells, so we can emit a single diagnostic log event with
+	// the resolved layout / cache result for cell 0. Without this,
+	// "no thumbnails" reports require re-instrumenting the binary.
+	gridDiagDone bool
 }
 
 func nextSortMode(s string) string {

@@ -3,12 +3,15 @@ package app
 import (
 	"fmt"
 	"image"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"randomvideo/internal/cache"
 	"randomvideo/internal/config"
 	"randomvideo/internal/genqueue"
 	"randomvideo/internal/hd"
+	"randomvideo/internal/logger"
 	"randomvideo/internal/term"
 )
 
@@ -62,18 +65,14 @@ func section(name string) string {
 	return colCyan + "::" + name + styleReset
 }
 
-// led renders one Cyberpunk-style status LED for the top-right
-// indicator strip: a coloured ● bullet followed by a single-letter
-// label. Green = idle, yellow = working, magenta = error.
-func led(letter, color string) string {
-	return color + "●" + styleReset + colYellow + letter + styleReset
-}
-
-// indicatorStrip is the tri-LED status group that lives at the top
-// right of every screen: SCAN / CACHE / ENCODE.
-//   SCAN   green=idle, yellow=loading, magenta=error
-//   CACHE  green=idle, yellow=ffmpeg-running, magenta=ffmpeg-failed
-//   ENC    green=idle, yellow=encoder-running, magenta=encode-failed
+// indicatorStrip is the tri-dot status group that lives at the top
+// right of every screen. Three coloured ● bullets, no letters:
+//   pos 1 = scan     green=idle, yellow=loading, magenta=error
+//   pos 2 = cache    green=idle, yellow=ffmpeg-running, magenta=ffmpeg-failed
+//   pos 3 = encode   green=idle, yellow=encoder-running, magenta=encode-failed
+//
+// Visible width is exactly 7 columns: "● ● ● " (with a trailing space
+// to keep the rightmost dot one column off the screen edge).
 func (a *App) indicatorStrip() string {
 	scanCol := colGreen
 	if a.errorMessage != "" {
@@ -96,11 +95,9 @@ func (a *App) indicatorStrip() string {
 			encCol = colYellow
 		}
 	}
-	return colYellow + "[" + styleReset +
-		led("S", scanCol) + " " +
-		led("C", cacheCol) + " " +
-		led("E", encCol) +
-		colYellow + "]" + styleReset
+	return scanCol + "●" + styleReset + " " +
+		cacheCol + "●" + styleReset + " " +
+		encCol + "●" + styleReset
 }
 
 // activityLine produces the one-line "what is the pool doing right
@@ -147,42 +144,34 @@ func (a *App) activityLine() string {
 	return colYellow + ">>> " + counter + ": " + styleReset + dimStyle(name)
 }
 
-// writeActivity paints the activity strip + indicator strip into the
-// row just above the shortcut footer. Centred yellow message, with the
-// LED group right-aligned on the same row.
-func (a *App) writeActivity(b *strings.Builder, row int) {
+// writeIndicators paints the tri-dot LED status group right-aligned on
+// the very top row (row 1), past the existing header text.
+func (a *App) writeIndicators(b *strings.Builder) {
 	leds := a.indicatorStrip()
-	msg := a.activityLine()
-
-	// Visible widths (LEDs include ANSI; compute via term.VisibleWidth).
-	ledW := term.VisibleWidth(leds)
-	msgW := term.VisibleWidth(msg)
-
-	// Right-aligned LEDs.
-	b.WriteString(term.MoveTo(row, 1))
-	// Spaces for the left/centre, then leds at the right edge.
-	left := a.cols - ledW
-	if left < 0 {
-		left = 0
+	w := term.VisibleWidth(leds)
+	col := a.cols - w
+	if col < 1 {
+		col = 1
 	}
+	b.WriteString(term.MoveTo(1, col))
+	b.WriteString(leds)
+}
+
+// writeActivity paints the activity strip — a centred yellow "what is
+// the pool doing" message — into the row just above the shortcut footer.
+// LEDs are now anchored to row 1, not next to the activity text.
+func (a *App) writeActivity(b *strings.Builder, row int) {
+	msg := a.activityLine()
 	if msg == "" {
-		b.WriteString(strings.Repeat(" ", left))
-		b.WriteString(leds)
 		return
 	}
-	// Centre the activity message in the leftmost (a.cols - ledW) columns.
-	centre := (left - msgW) / 2
-	if centre < 0 {
-		centre = 0
+	msgW := term.VisibleWidth(msg)
+	col := (a.cols - msgW) / 2
+	if col < 1 {
+		col = 1
 	}
-	right := left - msgW - centre
-	if right < 0 {
-		right = 0
-	}
-	b.WriteString(strings.Repeat(" ", centre))
+	b.WriteString(term.MoveTo(row, col))
 	b.WriteString(msg)
-	b.WriteString(strings.Repeat(" ", right))
-	b.WriteString(leds)
 }
 
 // render builds the current frame and writes it to the terminal in one shot.
@@ -217,10 +206,14 @@ func (a *App) render() {
 		a.renderHDPreview(&b)
 	}
 
-	// Activity strip (LEDs + "doing X" message) sits one row above the
-	// identity footer in every mode that's not a centred modal card.
+	// LEDs go on the very top row (right-aligned), activity strip sits
+	// one row above the shortcut hint footer. Both only make sense in
+	// the browse modes where the screen actually has chrome around it;
+	// modal cards centre themselves on top of an empty backdrop and
+	// would clash with these elements.
 	switch a.mode {
 	case modeList, modeGrid:
+		a.writeIndicators(&b)
 		a.writeActivity(&b, a.rows-3)
 	}
 	a.writeStatusFooter(&b)
@@ -394,6 +387,49 @@ func (a *App) renderGridText(b *strings.Builder) {
 	}
 }
 
+// gridDiag emits a one-shot NDJSON event with the resolved layout, the
+// inline-image protocol, the source path of cell 0, the on-disk
+// thumbnail path, whether that file exists right now, and whether
+// KittyTile returned a cached escape string. This is the single most
+// useful breadcrumb when the user reports "no thumbnails" — it tells
+// us exactly which step of the pipeline broke.
+func (a *App) gridDiag(cellCols, cellRows uint32, bucket, startRow, rows int) {
+	if a.gridDiagDone || len(a.files) == 0 {
+		return
+	}
+	a.gridDiagDone = true
+
+	first := a.files[0].Path
+	thumbPath := cache.ThumbnailPath(first, bucket)
+	_, statErr := os.Stat(thumbPath)
+	tile := ""
+	if a.pool != nil {
+		tile = a.pool.KittyTile(first, bucket, cellCols, cellRows, genqueue.PriVisible)
+	}
+	proto, _ := a.detectProtocol()
+
+	logger.Event("grid_diag",
+		logger.F("protocol", proto.String()),
+		logger.F("inline_hd_enabled", a.inlineHDEnabled()),
+		logger.F("cols", a.cols),
+		logger.F("rows", a.rows),
+		logger.F("grid_cols", a.gridCols),
+		logger.F("cell_pix_w", a.cellPxW),
+		logger.F("cell_pix_h", a.cellPxH),
+		logger.F("bucket", bucket),
+		logger.F("kitty_cell_cols", cellCols),
+		logger.F("kitty_cell_rows", cellRows),
+		logger.F("start_row", startRow),
+		logger.F("visible_rows", rows),
+		logger.F("files_count", len(a.files)),
+		logger.F("first_path", first),
+		logger.F("first_thumb_path", thumbPath),
+		logger.F("first_thumb_exists", statErr == nil),
+		logger.F("first_tile_cached", len(tile) > 0),
+		logger.F("first_tile_len", len(tile)),
+	)
+}
+
 // renderGridHD draws the grid with inline kitty graphics. Each cell shows a
 // thumbnail above its filename label; cells are sized so the grid fits the
 // current terminal viewport, and the thumbnail bucket is picked from the
@@ -429,6 +465,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	startRow := scrollStart(cursorRow, totalRows, rows)
 
 	bucket := config.PickThumbBucket((cellW - 1) * a.cellPxW)
+	a.gridDiag(uint32(cellW-1), uint32(imgRows), bucket, startRow, rows)
 	a.scheduleVisibleAndAhead(startRow, rows, totalRows, bucket, cellW-1, imgRows)
 
 	// While a scan is streaming results in, suppress all kitty image
