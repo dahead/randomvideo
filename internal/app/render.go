@@ -43,6 +43,24 @@ const (
 //   row a.rows-4   — activity strip (dim grey "what's running")
 const reservedBottomRows = 5
 
+// Progressive image-quality ladder. The renderer always emits the
+// best available level for a cell; the per-cell loop only upgrades,
+// never downgrades, so a user looking at a sub-bucket thumbnail
+// smoothly transitions to the optimal tile and finally to the
+// animated gif as workers catch up — without flickering between
+// levels.
+const (
+	qNone    = 0
+	qTileSub = 1 // small bucket still (fast first paint)
+	qTileOpt = 2 // optimal bucket still (display-quality)
+	qAnim    = 3 // optimal bucket animation (gif preview)
+
+	// subBucket is the universal "fast first paint" bucket — picked
+	// small enough that ffmpeg + encode round-trip per cell is cheap
+	// even on cold disk. Always scheduled at PriVisible.
+	subBucket = 240
+)
+
 // Style helpers. accent/accentB use yellow (primary); the *2 family uses
 // cyan; danger uses magenta. dimStyle and bold remain neutral.
 func accent(s string) string  { return colYellow + s + styleReset }
@@ -545,10 +563,6 @@ func (a *App) renderGridHD(b *strings.Builder) {
 		if a.inlineHDEnabled() && a.emittedLayout != "" {
 			b.WriteString(hd.KittyDeleteAll())
 		}
-		// One log line per layout transition — handy when the user
-		// reports flicker: each line shows what changed (cols, rows,
-		// cellW, etc.) so we can tell whether it was an intentional
-		// keystroke or an unsolicited resize.
 		logger.Event("layout_change",
 			logger.F("from", a.emittedLayout),
 			logger.F("to", layoutKey),
@@ -560,7 +574,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 			logger.F("cell_row_h", cellRowH),
 		)
 		a.emittedLayout = layoutKey
-		a.emittedCells = make(map[int]string, rows*a.gridCols)
+		a.emittedCells = make(map[int]int, rows*a.gridCols)
 	}
 	// A bump on imgReadySeq doesn't trigger a wipe — we just consume it
 	// so the seen counter tracks; freshly cached cells are emitted by
@@ -582,38 +596,41 @@ func (a *App) renderGridHD(b *strings.Builder) {
 			cellX := c*cellW + 1
 			cellY := startY + r*cellRowH
 
-			// Per-cell emit ladder:
-			//   1. nothing yet → emit tile if cached, else nothing
-			//      (the encoder will catch up; the cell stays blank
-			//      for a moment, never goes black).
-			//   2. tile already on screen → upgrade to anim if the
-			//      animation has just landed in cache; the kitty
-			//      image-id is shared between tile and anim for the
-			//      same source, so the GPU swap is in-place and
-			//      flicker-free.
-			//   3. anim already on screen → leave it alone.
+			// Progressive emit ladder. Find the highest-quality cached
+			// representation for this file and emit it only if it's
+			// strictly better than what the cell already shows.
 			//
-			// Critically: we never emit an "empty" anim (KittyAnim
-			// returns "" until the encoder has finished the gif), so
-			// the cell can't briefly black out while the gif is being
-			// generated.
+			//   qAnim    = optimal-bucket animation
+			//   qTileOpt = optimal-bucket still
+			//   qTileSub = small-bucket still
+			//
+			// The kitty image-id is derived from the source path for
+			// every layer, so each upgrade replaces the previous
+			// transmission in place — no flicker, no black gap.
 			if !a.loading {
 				current := a.emittedCells[idx]
 				cc, cr := uint32(cellW-1), uint32(imgRows)
-				if current != "anim" && a.isVideo(f.Path) {
-					if seq := a.pool.KittyAnim(f.Path, bucket, cc, cr, genqueue.PriVisible); seq != "" {
-						b.WriteString(term.MoveTo(cellY, cellX))
-						b.WriteString(seq)
-						a.emittedCells[idx] = "anim"
-						current = "anim"
+				best := qNone
+				bestSeq := ""
+				if a.isVideo(f.Path) {
+					if seq := a.pool.KittyAnim(f.Path, bucket, cc, cr, genqueue.PriAhead); seq != "" {
+						best, bestSeq = qAnim, seq
 					}
 				}
-				if current == "" {
-					if seq := a.pool.KittyTile(f.Path, bucket, cc, cr, genqueue.PriVisible); seq != "" {
-						b.WriteString(term.MoveTo(cellY, cellX))
-						b.WriteString(seq)
-						a.emittedCells[idx] = "tile"
+				if best < qTileOpt {
+					if seq := a.pool.KittyTile(f.Path, bucket, cc, cr, genqueue.PriAhead); seq != "" {
+						best, bestSeq = qTileOpt, seq
 					}
+				}
+				if best < qTileSub {
+					if seq := a.pool.KittyTile(f.Path, subBucket, cc, cr, genqueue.PriVisible); seq != "" {
+						best, bestSeq = qTileSub, seq
+					}
+				}
+				if best > current && bestSeq != "" {
+					b.WriteString(term.MoveTo(cellY, cellX))
+					b.WriteString(bestSeq)
+					a.emittedCells[idx] = best
 				}
 			}
 
@@ -671,12 +688,21 @@ func scanPulse(count int) string {
 	return section("scan") + " " + accent(bar.String()) + dimStyle(fmt.Sprintf(" %d found", count))
 }
 
-// scheduleVisibleAndAhead asks the generator pool to produce thumbnails for
-// the visible grid range plus two pages of look-ahead in either direction.
-// The visible cells are queued at PriVisible so worker goroutines pick them
-// up before the look-ahead range; KittyTile/KittyAnim double as
-// schedule-on-miss for the encode stage. Pool deduplicates requests, so
-// calling this every render is cheap.
+// scheduleVisibleAndAhead asks the generator pool for the work needed
+// to fill the current viewport at progressive quality:
+//
+//   1. Sub-bucket (240px) thumbnails for every visible cell at
+//      PriVisible — the "fast first paint" wave. These show up
+//      almost immediately so the screen isn't blank.
+//   2. Optimal-bucket thumbnails for visible cells at PriAhead — the
+//      display-quality upgrade. Drains after wave 1.
+//   3. Optimal-bucket thumbnails AND gif previews for the look-ahead
+//      range at PriAhead, so scrolling further doesn't show empty
+//      cells.
+//
+// Pool dedup means re-issuing every render is cheap. The look-ahead
+// can include up to two viewports above and below the current scroll
+// position.
 func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket, cellCols, cellRows int) {
 	if a.pool == nil {
 		return
@@ -703,25 +729,40 @@ func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket, 
 	cc := uint32(cellCols)
 	cr := uint32(cellRows)
 
-	// 1) Visible window first — these are the cells the user is looking at.
+	// Wave 1: sub-bucket for every visible cell, top priority.
 	for i := visStart; i < visEnd; i++ {
-		a.scheduleOne(a.files[i].Path, bucket, cc, cr, genqueue.PriVisible)
+		a.scheduleSub(a.files[i].Path, cc, cr)
 	}
-	// 2) Look-ahead range, skipping the visible slice we already handled.
+	// Wave 2: optimal-bucket for visible cells (quality upgrade).
+	if bucket != subBucket {
+		for i := visStart; i < visEnd; i++ {
+			a.scheduleOptimal(a.files[i].Path, bucket, cc, cr)
+		}
+	}
+	// Wave 3: optimal-bucket + gif for the look-ahead range.
 	for i := ahdStart; i < ahdEnd; i++ {
 		if i >= visStart && i < visEnd {
 			continue
 		}
-		a.scheduleOne(a.files[i].Path, bucket, cc, cr, genqueue.PriAhead)
+		a.scheduleOptimal(a.files[i].Path, bucket, cc, cr)
 	}
 }
 
-func (a *App) scheduleOne(path string, bucket int, cc, cr uint32, pri int) {
-	a.pool.Request(path, genqueue.KindThumb, bucket, pri)
-	_ = a.pool.KittyTile(path, bucket, cc, cr, pri)
+// scheduleSub queues the small-bucket still for fast first paint.
+func (a *App) scheduleSub(path string, cc, cr uint32) {
+	a.pool.Request(path, genqueue.KindThumb, subBucket, genqueue.PriVisible)
+	_ = a.pool.KittyTile(path, subBucket, cc, cr, genqueue.PriVisible)
+}
+
+// scheduleOptimal queues the display-quality still and the gif preview
+// at lower priority. Workers only get to these once the visible-range
+// sub-bucket wave has drained.
+func (a *App) scheduleOptimal(path string, bucket int, cc, cr uint32) {
+	a.pool.Request(path, genqueue.KindThumb, bucket, genqueue.PriAhead)
+	_ = a.pool.KittyTile(path, bucket, cc, cr, genqueue.PriAhead)
 	if a.isVideo(path) {
-		a.pool.Request(path, genqueue.KindGif, bucket, pri)
-		_ = a.pool.KittyAnim(path, bucket, cc, cr, pri)
+		a.pool.Request(path, genqueue.KindGif, bucket, genqueue.PriAhead)
+		_ = a.pool.KittyAnim(path, bucket, cc, cr, genqueue.PriAhead)
 	}
 }
 

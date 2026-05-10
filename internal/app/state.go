@@ -143,20 +143,20 @@ type App struct {
 	// "no thumbnails" reports require re-instrumenting the binary.
 	gridDiagDone bool
 
-	// Render state tracked between frames so we can paint incrementally:
-	// ClearScreen + KittyDeleteAll only fire when the screen geometry
-	// or file set actually changes. emittedCells records WHAT kind of
-	// image is currently on screen for each file index ("tile" or
-	// "anim"). The emit loop upgrades tile→anim when the animation
-	// lands in cache, never the other way round, so the user sees a
-	// stable thumbnail until the gif preview is ready instead of a
-	// black gap during transcode.
+	// Render state tracked between frames so we can paint
+	// incrementally: ClearScreen + KittyDeleteAll only fire when the
+	// screen geometry or file set actually changes. emittedCells
+	// records the *quality level* currently on screen for each file
+	// index — see the qNone/qTileSub/qTileOpt/qAnim constants in
+	// render.go. The emit loop only ever upgrades the level (sub →
+	// optimal tile → animation), never downgrades, so the user sees
+	// a stable progressive ladder.
 	lastMode      mode
 	lastCols      int
 	lastRows      int
 	lastFilesV    int
-	emittedLayout string         // current layoutKey emittedCells is valid for
-	emittedCells  map[int]string // file-index → "tile" | "anim"
+	emittedLayout string      // current layoutKey emittedCells is valid for
+	emittedCells  map[int]int // file-index → quality level
 }
 
 func nextSortMode(s string) string {
