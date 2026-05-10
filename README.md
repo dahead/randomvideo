@@ -138,7 +138,9 @@ defaults and forward-migrated when the binary upgrades.
 | `max_last_dirs`      | 10      | recent-directories history length              |
 | `first_preview_w`    | 240     | width of the fast first-paint thumbnail        |
 | `gif_enabled`        | true    | toggles GIF preview generation entirely        |
-| `gif_max_frames`     | 5       | frames per GIF preview                         |
+| `gif_max_frames`     | 5       | frames in the lo gif (fast first paint)        |
+| `gif_hi_enabled`     | true    | also generate a smoother hi gif as upgrade     |
+| `gif_max_frames_hi`  | 10      | frames in the hi gif (in-place upgrade)        |
 | `thumb_cache_gb`     | 2       | total .jpg cache cap (oldest mtime evicted)    |
 | `gif_cache_gb`       | 5       | total .gif cache cap                           |
 

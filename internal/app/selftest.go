@@ -119,11 +119,11 @@ collect:
 
 	for i := 0; i < sample; i++ {
 		p := paths[i]
-		pool.Request(p, genqueue.KindThumb, bucket, genqueue.PriVisible)
+		pool.Request(p, genqueue.KindThumb, bucket, 0, genqueue.PriVisible)
 		_ = pool.KittyTile(p, bucket, cellCols, cellRows, genqueue.PriVisible)
 		if videoExts[strings.ToLower(filepath.Ext(p))] {
-			pool.Request(p, genqueue.KindGif, bucket, genqueue.PriVisible)
-			_ = pool.KittyAnim(p, bucket, cellCols, cellRows, genqueue.PriVisible)
+			pool.Request(p, genqueue.KindGif, bucket, cfg.GifMaxFrames, genqueue.PriVisible)
+			_ = pool.KittyAnim(p, bucket, cfg.GifMaxFrames, cellCols, cellRows, genqueue.PriVisible)
 		}
 	}
 
@@ -145,7 +145,7 @@ collect:
 			p := paths[i]
 			_ = pool.KittyTile(p, bucket, cellCols, cellRows, genqueue.PriVisible)
 			if videoExts[strings.ToLower(filepath.Ext(p))] {
-				_ = pool.KittyAnim(p, bucket, cellCols, cellRows, genqueue.PriVisible)
+				_ = pool.KittyAnim(p, bucket, cfg.GifMaxFrames, cellCols, cellRows, genqueue.PriVisible)
 			}
 		}
 		time.Sleep(250 * time.Millisecond)
@@ -190,14 +190,14 @@ collect:
 		if !videoExts[strings.ToLower(filepath.Ext(p))] {
 			continue
 		}
-		gifPath := cache.GifPath(p, bucket)
+		gifPath := cache.GifPath(p, bucket, cfg.GifMaxFrames)
 		gifExists := false
 		gifSize := int64(0)
 		if st, err := os.Stat(gifPath); err == nil {
 			gifExists = true
 			gifSize = st.Size()
 		}
-		anim := pool.KittyAnim(p, bucket, cellCols, cellRows, genqueue.PriVisible)
+		anim := pool.KittyAnim(p, bucket, cfg.GifMaxFrames, cellCols, cellRows, genqueue.PriVisible)
 		nFrames := 0
 		firstLen := 0
 		if anim != nil {

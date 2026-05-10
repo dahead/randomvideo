@@ -489,7 +489,7 @@ func (a *App) startBackgroundCache() {
 				return
 			default:
 			}
-			a.pool.Request(f.Path, genqueue.KindThumb, subW, genqueue.PriAhead)
+			a.pool.Request(f.Path, genqueue.KindThumb, subW, 0, genqueue.PriAhead)
 			time.Sleep(5 * time.Millisecond)
 		}
 		// Phase 2: ffmpeg gif file for every video, if enabled. We
@@ -513,7 +513,12 @@ func (a *App) startBackgroundCache() {
 			if !a.isVideo(f.Path) {
 				continue
 			}
-			a.pool.Request(f.Path, genqueue.KindGif, subW, genqueue.PriAhead)
+			// Background dir-wide cache only does the lo gif (5 frames).
+			// Hi (10 frames) is reserved for cells the user has actually
+			// seen — paid for on demand by the renderer. Pre-generating hi
+			// for the whole directory would double bg disk + ffmpeg cost
+			// for video the user may never look at.
+			a.pool.Request(f.Path, genqueue.KindGif, subW, a.cfg.GifMaxFrames, genqueue.PriAhead)
 			time.Sleep(20 * time.Millisecond)
 		}
 		logger.Event("bgcache_done", logger.F("phase", "thumbs_and_gifs"))

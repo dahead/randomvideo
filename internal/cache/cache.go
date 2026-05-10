@@ -66,11 +66,14 @@ func ThumbnailPath(filePath string, bucketW int) string {
 }
 
 // GifPath returns the on-disk GIF preview path for a video at the requested
-// bucket width. Stored alongside thumbnails in the same cache directory.
-func GifPath(filePath string, bucketW int) string {
+// bucket width and frame count. Stored alongside thumbnails. The frame
+// count is part of the path so the lo (5-frame "fast first paint") and hi
+// (10-frame "background upgrade") gifs of the same source video coexist
+// without overwriting each other.
+func GifPath(filePath string, bucketW, frames int) string {
 	hash := sha256.Sum256([]byte(filePath))
 	hashStr := hex.EncodeToString(hash[:16])
-	return filepath.Join(config.ThumbsDir(), fmt.Sprintf("%s_w%d.gif", hashStr, bucketW))
+	return filepath.Join(config.ThumbsDir(), fmt.Sprintf("%s_w%d_f%d.gif", hashStr, bucketW, frames))
 }
 
 // fileMeta describes one cache entry — used by EnforceLimits to age out

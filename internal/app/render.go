@@ -66,7 +66,8 @@ const (
 	qNone    = 0
 	qTileSub = 1 // small bucket still (fast first paint)
 	qTileOpt = 2 // optimal bucket still (display-quality)
-	qAnim    = 3 // optimal bucket animation (gif preview)
+	qAnimLo  = 3 // 5-frame gif (visible-fast, drains Q1 first)
+	qAnimHi  = 4 // 10-frame gif (visible-smooth upgrade)
 )
 
 // Style helpers. accent/accentB use yellow (primary); the *2 family uses
@@ -661,9 +662,25 @@ func (a *App) renderGridHD(b *strings.Builder) {
 				current := a.emittedCells[idx]
 				cc, cr := uint32(cellW-1), uint32(imgRows)
 
+				// Two-stage anim probe: prefer hi (smoother) when it's
+				// already cached, fall back to lo otherwise. Both are
+				// scheduled by scheduleVisibleAndAhead; here we just
+				// pick the best available bundle. When hi arrives later
+				// the bundle pointer flips and animState resets to the
+				// hi pipeline's frame 0 (in-place replace via shared
+				// kitty image id — no flicker).
 				var anim *hd.AnimFrames
+				animQ := qAnimLo
 				if a.cfg.GifEnabled && a.isVideo(f.Path) {
-					anim = a.pool.KittyAnim(f.Path, bucket, cc, cr, genqueue.PriVisible)
+					if a.cfg.GifHiEnabled {
+						if hi := a.pool.KittyAnim(f.Path, bucket, a.cfg.GifMaxFramesHi, cc, cr, genqueue.PriVisible); hi != nil {
+							anim = hi
+							animQ = qAnimHi
+						}
+					}
+					if anim == nil {
+						anim = a.pool.KittyAnim(f.Path, bucket, a.cfg.GifMaxFrames, cc, cr, genqueue.PriVisible)
+					}
 				}
 
 				if anim != nil && len(anim.Frames) > 0 {
@@ -672,6 +689,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 					}
 					st := a.animState[idx]
 					if st == nil || st.bundle != anim {
+						upgraded := st != nil && st.bundle != nil && current == qAnimLo && animQ == qAnimHi
 						st = &animPlay{
 							bundle:     anim,
 							frameIdx:   0,
@@ -680,13 +698,20 @@ func (a *App) renderGridHD(b *strings.Builder) {
 						a.animState[idx] = st
 						b.WriteString(term.MoveTo(cellY, cellX))
 						b.WriteString(anim.Frames[0])
-						a.emittedCells[idx] = qAnim
+						a.emittedCells[idx] = animQ
+						if upgraded && !a.animFirstUpgradeLogged {
+							a.animFirstUpgradeLogged = true
+							logger.Event("anim_first_upgrade",
+								logger.F("cell_idx", idx),
+								logger.F("frames_total", len(anim.Frames)),
+							)
+						}
 					} else if !now.Before(st.nextSwitch) {
 						st.frameIdx = (st.frameIdx + 1) % len(anim.Frames)
 						st.nextSwitch = now.Add(animDelay(anim, st.frameIdx))
 						b.WriteString(term.MoveTo(cellY, cellX))
 						b.WriteString(anim.Frames[st.frameIdx])
-						a.emittedCells[idx] = qAnim
+						a.emittedCells[idx] = animQ
 						if !a.animFirstSwitchLogged {
 							a.animFirstSwitchLogged = true
 							logger.Event("anim_first_switch",
@@ -694,6 +719,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 								logger.F("frame_idx", st.frameIdx),
 								logger.F("frames_total", len(anim.Frames)),
 								logger.F("delay_ms", anim.Delays[st.frameIdx]),
+								logger.F("quality", animQ),
 							)
 						}
 					}
@@ -843,7 +869,7 @@ func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket, 
 
 // scheduleSub queues the small-bucket still for fast first paint.
 func (a *App) scheduleSub(path string, subW int, cc, cr uint32) {
-	a.pool.Request(path, genqueue.KindThumb, subW, genqueue.PriVisible)
+	a.pool.Request(path, genqueue.KindThumb, subW, 0, genqueue.PriVisible)
 	_ = a.pool.KittyTile(path, subW, cc, cr, genqueue.PriVisible)
 }
 
@@ -852,24 +878,36 @@ func (a *App) scheduleSub(path string, subW int, cc, cr uint32) {
 // PriVisible — the pool's queue ordering puts them ahead of any
 // look-ahead or background work, so the user sees the animation in
 // the cells they're looking at before workers get to ahead/background.
+//
+// GIF is two-staged when GifHiEnabled: lo (5 frames) is requested first
+// so it leads the FIFO inside Q1 and reaches the viewport quickly;
+// hi (10 frames) follows in the same queue. The renderer's emit loop
+// prefers hi when both are cached — re-transmission with the shared
+// kitty image id swaps the displayed frames in place.
 func (a *App) scheduleOptimalVisible(path string, bucket int, cc, cr uint32) {
-	a.pool.Request(path, genqueue.KindThumb, bucket, genqueue.PriVisible)
+	a.pool.Request(path, genqueue.KindThumb, bucket, 0, genqueue.PriVisible)
 	_ = a.pool.KittyTile(path, bucket, cc, cr, genqueue.PriVisible)
 	if a.cfg.GifEnabled && a.isVideo(path) {
-		a.pool.Request(path, genqueue.KindGif, bucket, genqueue.PriVisible)
-		_ = a.pool.KittyAnim(path, bucket, cc, cr, genqueue.PriVisible)
+		a.pool.Request(path, genqueue.KindGif, bucket, a.cfg.GifMaxFrames, genqueue.PriVisible)
+		_ = a.pool.KittyAnim(path, bucket, a.cfg.GifMaxFrames, cc, cr, genqueue.PriVisible)
+		if a.cfg.GifHiEnabled {
+			a.pool.Request(path, genqueue.KindGif, bucket, a.cfg.GifMaxFramesHi, genqueue.PriVisible)
+			_ = a.pool.KittyAnim(path, bucket, a.cfg.GifMaxFramesHi, cc, cr, genqueue.PriVisible)
+		}
 	}
 }
 
 // scheduleOptimalAhead is the look-ahead variant — same work, lower
 // priority. Workers only pick these up after every viewport-priority
-// queue has drained.
+// queue has drained. Look-ahead never pre-warms hi (only lo) — paying
+// the 10-frame transcode for cells the user may scroll past would
+// burn ffmpeg budget that belongs to the next viewport.
 func (a *App) scheduleOptimalAhead(path string, bucket int, cc, cr uint32) {
-	a.pool.Request(path, genqueue.KindThumb, bucket, genqueue.PriAhead)
+	a.pool.Request(path, genqueue.KindThumb, bucket, 0, genqueue.PriAhead)
 	_ = a.pool.KittyTile(path, bucket, cc, cr, genqueue.PriAhead)
 	if a.cfg.GifEnabled && a.isVideo(path) {
-		a.pool.Request(path, genqueue.KindGif, bucket, genqueue.PriAhead)
-		_ = a.pool.KittyAnim(path, bucket, cc, cr, genqueue.PriAhead)
+		a.pool.Request(path, genqueue.KindGif, bucket, a.cfg.GifMaxFrames, genqueue.PriAhead)
+		_ = a.pool.KittyAnim(path, bucket, a.cfg.GifMaxFrames, cc, cr, genqueue.PriAhead)
 	}
 }
 

@@ -157,6 +157,11 @@ type App struct {
 	// confirm the gif loop is actually cycling without re-instrumenting.
 	animFirstSwitchLogged bool
 
+	// One-shot flag for the first lo→hi quality upgrade observed in
+	// the renderer. Confirms that the two-stage gif ladder actually
+	// promotes a cell from 5-frame to 10-frame in place.
+	animFirstUpgradeLogged bool
+
 	// Render state tracked between frames so we can paint
 	// incrementally: ClearScreen + KittyDeleteAll only fire when the
 	// screen geometry or file set actually changes. emittedCells

@@ -33,13 +33,14 @@ func Generate(filePath string, cfg config.AppConfig, bucketW int) (string, error
 }
 
 // GenerateGif produces an animated GIF preview for a video file at the
-// requested bucket width. The frame count comes from cfg.GifMaxFrames
-// (spread across the chosen clip window) and the on-disk size is capped
-// at cfg.GifMaxKB via ffmpeg's -fs flag — both keep the kitty animation
-// protocol fast to transmit and the encode step cheap to serialise.
-// Returns an error for non-video files.
-func GenerateGif(filePath string, cfg config.AppConfig, bucketW int) (string, error) {
-	out := cache.GifPath(filePath, bucketW)
+// requested bucket width and explicit frame count. The frame count is a
+// per-call parameter (not read from cfg) so the same code path serves
+// both the lo (5-frame, fast first paint) and hi (10-frame, smooth
+// upgrade) stages — they share the encoder, only the cache path and
+// the ffmpeg `fps=` denominator differ. Returns an error for non-video
+// files.
+func GenerateGif(filePath string, cfg config.AppConfig, bucketW, frames int) (string, error) {
+	out := cache.GifPath(filePath, bucketW, frames)
 	if _, err := os.Stat(out); err == nil {
 		return out, nil
 	}
@@ -75,7 +76,6 @@ func GenerateGif(filePath string, cfg config.AppConfig, bucketW int) (string, er
 		}
 	}
 
-	frames := cfg.GifMaxFrames
 	if frames <= 0 {
 		frames = config.DefaultGifMaxFrames
 	}

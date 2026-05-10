@@ -22,9 +22,16 @@ const (
 	// First-paint preview width: small = fast.
 	DefaultFirstPreviewW = 240
 
-	// GIF preview frame count.
-	DefaultGifMaxFrames = 5
-	DefaultGifEnabled   = true
+	// GIF preview frame count. Two stages: lo gives the user a fast
+	// first paint (5 frames) at PriVisible, hi adds the smoother
+	// upgrade (10 frames) at PriUpgrade — both queued for visible
+	// cells, lo always finishes first because it's queued first and
+	// the encoder finishes 5 frames before 10. Caches keep both so
+	// re-opening a directory shows the smooth version immediately.
+	DefaultGifMaxFrames   = 5
+	DefaultGifMaxFramesHi = 10
+	DefaultGifEnabled     = true
+	DefaultGifHiEnabled   = true
 
 	// Disk cache caps — total bytes for thumbnail / gif files in
 	// ~/.rv_cache/thumbs. When a cap is exceeded after a write, the
@@ -117,9 +124,25 @@ type AppConfig struct {
 	// be flipped at runtime with F6.
 	GifEnabled bool `json:"gif_enabled"`
 
-	// GifMaxFrames controls how many frames the gif preview contains.
-	// More = smoother animation, larger file, longer encode.
+	// GifMaxFrames is the lo-quality (first-paint) gif frame count —
+	// what the user sees within the first second after the viewport
+	// settles. Default 5: enough for the "lebendig" effect, cheap to
+	// transcode and serialize.
 	GifMaxFrames int `json:"gif_max_frames"`
+
+	// GifHiEnabled gates the second-stage hi-quality gif encode. When
+	// true (default), every visible video also gets a 10-frame upgrade
+	// scheduled at PriUpgrade — runs after viewport lo gifs drain and
+	// in-place-replaces the lo animation via shared kitty image id.
+	// When false, only lo gifs are produced (saves cache + ffmpeg).
+	GifHiEnabled bool `json:"gif_hi_enabled"`
+
+	// GifMaxFramesHi is the hi-quality upgrade frame count. Default 10:
+	// noticeably smoother than lo without doubling TTY bandwidth on
+	// every frame switch (per-frame APC payload is the same kilobyte
+	// range as lo since the bucket is identical — only the count
+	// changes).
+	GifMaxFramesHi int `json:"gif_max_frames_hi"`
 
 	// Disk caches: total bytes for thumbnail / gif files in
 	// ~/.rv_cache/thumbs. When a cap is exceeded after a write, the
@@ -194,6 +217,8 @@ func defaultConfig() AppConfig {
 		FirstPreviewW:   DefaultFirstPreviewW,
 		GifEnabled:      DefaultGifEnabled,
 		GifMaxFrames:    DefaultGifMaxFrames,
+		GifHiEnabled:    DefaultGifHiEnabled,
+		GifMaxFramesHi:  DefaultGifMaxFramesHi,
 		ThumbCacheGB:    DefaultThumbCacheGB,
 		GifCacheGB:      DefaultGifCacheGB,
 	}
@@ -238,6 +263,9 @@ func Load() AppConfig {
 	if _, ok := raw["gif_enabled"]; !ok {
 		cfg.GifEnabled = DefaultGifEnabled
 	}
+	if _, ok := raw["gif_hi_enabled"]; !ok {
+		cfg.GifHiEnabled = DefaultGifHiEnabled
+	}
 	if _, ok := raw["first_preview_w"]; !ok {
 		cfg.FirstPreviewW = DefaultFirstPreviewW
 	}
@@ -264,6 +292,9 @@ func Load() AppConfig {
 	if cfg.GifMaxFrames <= 0 {
 		cfg.GifMaxFrames = DefaultGifMaxFrames
 	}
+	if cfg.GifMaxFramesHi <= 0 {
+		cfg.GifMaxFramesHi = DefaultGifMaxFramesHi
+	}
 	if cfg.ThumbCacheGB < 0 {
 		cfg.ThumbCacheGB = DefaultThumbCacheGB
 	}
@@ -285,6 +316,8 @@ func Load() AppConfig {
 		logger.F("first_preview_w", cfg.FirstPreviewW),
 		logger.F("gif_enabled", cfg.GifEnabled),
 		logger.F("gif_max_frames", cfg.GifMaxFrames),
+		logger.F("gif_hi_enabled", cfg.GifHiEnabled),
+		logger.F("gif_max_frames_hi", cfg.GifMaxFramesHi),
 		logger.F("thumb_cache_gb", cfg.ThumbCacheGB),
 		logger.F("gif_cache_gb", cfg.GifCacheGB),
 		logger.F("video_extensions", cfg.VideoExtensions),

@@ -235,11 +235,18 @@ func (p *Pool) markJob(kind, path string) {
 }
 
 // ffJob is one queued ffmpeg unit (thumb or gif).
+//
+// frames is the gif frame count (0 for KindThumb). For KindGif it
+// distinguishes the lo (5-frame) and hi (10-frame) stages — both go
+// through the same worker, only the on-disk path and the ffmpeg
+// `fps=` denominator change. Frames is part of the inflight dedup key
+// so a hi gif doesn't suppress a lo gif of the same video.
 type ffJob struct {
 	path        string
 	kind        Kind
 	bucket      int
-	pri         int // PriVisible | PriAhead (kept on the job so runFF can decrement the right counter)
+	frames      int // KindGif only; 0 for KindThumb
+	pri         int // PriVisible | PriAhead | PriUpgrade
 	inflightKey string
 }
 
@@ -429,7 +436,7 @@ func (p *Pool) runFF(j ffJob) {
 	case KindThumb:
 		_, err = thumb.Generate(j.path, p.cfg, j.bucket)
 	case KindGif:
-		_, err = thumb.GenerateGif(j.path, p.cfg, j.bucket)
+		_, err = thumb.GenerateGif(j.path, p.cfg, j.bucket, j.frames)
 	}
 	if err != nil {
 		p.ffmpegFailed.Add(1)
@@ -459,8 +466,12 @@ func (p *Pool) runFF(j ffJob) {
 }
 
 // Request enqueues an ffmpeg job (KindThumb or KindGif) at the given
-// priority. Returns immediately. Re-requesting the same (path, kind,
-// bucket) while one is in flight is a no-op (dedup); when the queue is
+// priority. For KindGif, frames distinguishes the lo (5-frame fast
+// first paint) vs hi (10-frame upgrade) stages — both have separate
+// on-disk paths and separate inflight slots. Pass 0 for KindThumb.
+//
+// Returns immediately. Re-requesting the same (path, kind, bucket,
+// frames) while one is in flight is a no-op (dedup); when the queue is
 // full at the requested priority the request is dropped silently — the
 // next render iteration will re-issue it.
 //
@@ -470,7 +481,7 @@ func (p *Pool) runFF(j ffJob) {
 // render re-issued thumb generation for every visible cell, the
 // worker hit thumb.Generate's early-return, and ffmpegDone ticked up
 // thousands of times per second on a warm cache.
-func (p *Pool) Request(path string, kind Kind, bucket, pri int) {
+func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) {
 	if path == "" || bucket <= 0 {
 		return
 	}
@@ -479,14 +490,14 @@ func (p *Pool) Request(path string, kind Kind, bucket, pri int) {
 	case KindThumb:
 		outPath = cache.ThumbnailPath(path, bucket)
 	case KindGif:
-		outPath = cache.GifPath(path, bucket)
+		outPath = cache.GifPath(path, bucket, frames)
 	}
 	if outPath != "" {
 		if _, err := os.Stat(outPath); err == nil {
 			return
 		}
 	}
-	key := fmt.Sprintf("ff|%d|w%d|%s", kind, bucket, path)
+	key := fmt.Sprintf("ff|%d|w%d|f%d|%s", kind, bucket, frames, path)
 	if _, busy := p.inflight.LoadOrStore(key, true); busy {
 		return
 	}
@@ -500,7 +511,7 @@ func (p *Pool) Request(path string, kind Kind, bucket, pri int) {
 		p.thumbFFInflight.Add(1)
 	}
 
-	j := ffJob{path: path, kind: kind, bucket: bucket, pri: pri, inflightKey: key}
+	j := ffJob{path: path, kind: kind, bucket: bucket, frames: frames, pri: pri, inflightKey: key}
 	select {
 	case p.ffQ[ffQueueIdx(kind, pri)] <- j:
 	default:
@@ -530,6 +541,9 @@ type tileKey struct {
 }
 
 type animKey struct {
+	// gifPath already encodes (bucket, frames) via cache.GifPath, so
+	// the lo and hi versions of one source land in distinct LRU slots
+	// without needing an explicit frames field on the key.
 	gifPath  string
 	cellCols uint32
 	cellRows uint32
@@ -588,19 +602,23 @@ func (p *Pool) scheduleTileEncode(srcPath, thumbPath string, key tileKey, pri in
 }
 
 // KittyAnim returns the cached AnimFrames bundle for the GIF preview of
-// path at the given bucket and cell box. Behaviour mirrors KittyTile:
-// cache hit → *AnimFrames, miss with on-disk GIF → schedule and return
-// nil, miss without on-disk GIF → nil (caller still needs to
-// Request(KindGif, ...) to produce it).
+// path at the given bucket, frame count and cell box. frames selects
+// between the lo (5-frame, viewport-fast) and hi (10-frame, smooth
+// upgrade) variants — different on-disk gifs, different LRU slots.
+//
+// Behaviour mirrors KittyTile: cache hit → *AnimFrames, miss with
+// on-disk GIF → schedule the encode and return nil, miss without
+// on-disk GIF → nil (caller still needs to Request(KindGif, ...) to
+// produce the source GIF).
 //
 // The renderer is responsible for advancing through Frames[] on its own
 // tick — terminal-side animation (a=a) is not used because ghostty
 // silently ignores it; see C42 in BUGS.md.
-func (p *Pool) KittyAnim(path string, bucket int, cellCols, cellRows uint32, pri int) *hd.AnimFrames {
+func (p *Pool) KittyAnim(path string, bucket, frames int, cellCols, cellRows uint32, pri int) *hd.AnimFrames {
 	if path == "" || cellCols == 0 || cellRows == 0 {
 		return nil
 	}
-	gifPath := cache.GifPath(path, bucket)
+	gifPath := cache.GifPath(path, bucket, frames)
 	key := animKey{gifPath: gifPath, cellCols: cellCols, cellRows: cellRows}
 
 	p.animMu.Lock()
