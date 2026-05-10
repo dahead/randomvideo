@@ -108,9 +108,13 @@ type Pool struct {
 	// per-kind so the LEDs can distinguish "all thumbnails done, gifs
 	// still cooking" from a generic "encoder is idle".
 	thumbFFInflight atomic.Int32 // KindThumb queued+running
-	gifFFInflight   atomic.Int32 // KindGif   queued+running
+	gifFFInflight   atomic.Int32 // KindGif   queued+running (lo+hi)
+	gifLoFFInflight atomic.Int32 // KindGif with frames == cfg.GifMaxFrames
+	gifHiFFInflight atomic.Int32 // KindGif with frames == cfg.GifMaxFramesHi
 	thumbFFDone     atomic.Int64
 	gifFFDone       atomic.Int64
+	gifLoFFDone     atomic.Int64
+	gifHiFFDone     atomic.Int64
 	tileEncInflight atomic.Int32 // tile encode queued+running
 	animEncInflight atomic.Int32 // anim encode queued+running
 	tileEncDone     atomic.Int64
@@ -158,9 +162,13 @@ type LastJob struct {
 // "encoder is idle".
 type Stats struct {
 	ThumbFFInflight int32 // KindThumb queued+running
-	GifFFInflight   int32 // KindGif   queued+running
+	GifFFInflight   int32 // KindGif   queued+running (lo+hi)
+	GifLoFFInflight int32 // KindGif with cfg.GifMaxFrames
+	GifHiFFInflight int32 // KindGif with cfg.GifMaxFramesHi
 	ThumbFFDone     int64
 	GifFFDone       int64
+	GifLoFFDone     int64
+	GifHiFFDone     int64
 	TileEncInflight int32 // tile encode queued+running
 	AnimEncInflight int32 // anim encode queued+running
 	TileEncDone     int64
@@ -175,8 +183,12 @@ func (p *Pool) Stats() Stats {
 	return Stats{
 		ThumbFFInflight: p.thumbFFInflight.Load(),
 		GifFFInflight:   p.gifFFInflight.Load(),
+		GifLoFFInflight: p.gifLoFFInflight.Load(),
+		GifHiFFInflight: p.gifHiFFInflight.Load(),
 		ThumbFFDone:     p.thumbFFDone.Load(),
 		GifFFDone:       p.gifFFDone.Load(),
+		GifLoFFDone:     p.gifLoFFDone.Load(),
+		GifHiFFDone:     p.gifHiFFDone.Load(),
 		TileEncInflight: p.tileEncInflight.Load(),
 		AnimEncInflight: p.animEncInflight.Load(),
 		TileEncDone:     p.tileEncDone.Load(),
@@ -475,6 +487,11 @@ func (p *Pool) runFF(j ffJob) {
 		}
 		if j.kind == KindGif {
 			p.gifFFInflight.Add(-1)
+			if j.frames == p.cfg.GifMaxFramesHi {
+				p.gifHiFFInflight.Add(-1)
+			} else {
+				p.gifLoFFInflight.Add(-1)
+			}
 			if effPri == PriVisible {
 				p.gifFFViewInflight.Add(-1)
 			}
@@ -508,6 +525,11 @@ func (p *Pool) runFF(j ffJob) {
 	}
 	if j.kind == KindGif {
 		p.gifFFDone.Add(1)
+		if j.frames == p.cfg.GifMaxFramesHi {
+			p.gifHiFFDone.Add(1)
+		} else {
+			p.gifLoFFDone.Add(1)
+		}
 		// First time we cache anything for this video → bump the
 		// per-source counter that drives the gif LED.
 		if _, loaded := p.gifSrcSeen.LoadOrStore(j.path, struct{}{}); !loaded {
@@ -611,6 +633,11 @@ func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) {
 	p.inflightCount.Add(1)
 	if kind == KindGif {
 		p.gifFFInflight.Add(1)
+		if frames == p.cfg.GifMaxFramesHi {
+			p.gifHiFFInflight.Add(1)
+		} else {
+			p.gifLoFFInflight.Add(1)
+		}
 		if pri == PriVisible {
 			p.gifFFViewInflight.Add(1)
 		}
@@ -629,6 +656,11 @@ func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) {
 		p.inflightCount.Add(-1)
 		if kind == KindGif {
 			p.gifFFInflight.Add(-1)
+			if frames == p.cfg.GifMaxFramesHi {
+				p.gifHiFFInflight.Add(-1)
+			} else {
+				p.gifLoFFInflight.Add(-1)
+			}
 			if pri == PriVisible {
 				p.gifFFViewInflight.Add(-1)
 			}
