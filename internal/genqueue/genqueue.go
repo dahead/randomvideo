@@ -48,11 +48,12 @@ const (
 // kitty-encoding stage. A single pool is owned by App; the renderer calls
 // the lookup methods every frame and dedup keeps the caller cheap.
 type Pool struct {
-	cfg       config.AppConfig
-	ffmpegSem chan struct{}
-	encodeSem chan struct{}
-	inflight  sync.Map
-	onReady   func()
+	cfg        config.AppConfig
+	ffmpegSem  chan struct{}
+	encodeSem  chan struct{}
+	inflight   sync.Map
+	onFFReady  func()
+	onEncReady func()
 
 	tileMu  sync.Mutex
 	tileLRU *lruCache
@@ -66,20 +67,24 @@ type Pool struct {
 // pool is sized the same but clamped to [1, encodeMaxWorkers] so the two
 // stages can run concurrently without overwhelming the host.
 //
-// onReady is invoked once per successful job (ffmpeg or encode) and is
-// expected to wake the renderer so the freshly cached output can be drawn.
-func New(cfg config.AppConfig, onReady func()) *Pool {
+// onFFReady fires once per successful ffmpeg job (KindThumb/KindGif), so
+// the renderer can re-schedule the encode stage; onEncReady fires once per
+// successful encode (KittyTile/KittyAnim), signalling that a brand-new
+// escape string is sitting in the cache and the next render must actually
+// emit images even if the layout key did not change.
+func New(cfg config.AppConfig, onFFReady, onEncReady func()) *Pool {
 	n := runtime.NumCPU() * cfg.MaxCPUPercent / 100
 	ff := clamp(n, 1, ffmpegMaxWorkers)
 	en := clamp(n, 1, encodeMaxWorkers)
 	logger.Logf("genqueue: ffmpeg=%d workers, encode=%d workers", ff, en)
 	return &Pool{
-		cfg:       cfg,
-		ffmpegSem: make(chan struct{}, ff),
-		encodeSem: make(chan struct{}, en),
-		onReady:   onReady,
-		tileLRU:   newLRU(encCacheCap),
-		animLRU:   newLRU(encCacheCap),
+		cfg:        cfg,
+		ffmpegSem:  make(chan struct{}, ff),
+		encodeSem:  make(chan struct{}, en),
+		onFFReady:  onFFReady,
+		onEncReady: onEncReady,
+		tileLRU:    newLRU(encCacheCap),
+		animLRU:    newLRU(encCacheCap),
 	}
 }
 
@@ -121,8 +126,8 @@ func (p *Pool) Request(path string, kind Kind, bucket int) {
 			logger.Logf("genqueue ff %d %s w%d: %v", kind, path, bucket, err)
 			return
 		}
-		if p.onReady != nil {
-			p.onReady()
+		if p.onFFReady != nil {
+			p.onFFReady()
 		}
 	}()
 }
@@ -191,8 +196,8 @@ func (p *Pool) scheduleTileEncode(thumbPath string, key tileKey) {
 		p.tileMu.Lock()
 		p.tileLRU.put(key, enc)
 		p.tileMu.Unlock()
-		if p.onReady != nil {
-			p.onReady()
+		if p.onEncReady != nil {
+			p.onEncReady()
 		}
 	}()
 }
@@ -252,8 +257,8 @@ func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey) {
 		p.animMu.Lock()
 		p.animLRU.put(key, enc)
 		p.animMu.Unlock()
-		if p.onReady != nil {
-			p.onReady()
+		if p.onEncReady != nil {
+			p.onEncReady()
 		}
 	}()
 }

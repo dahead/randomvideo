@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"randomvideo/internal/config"
@@ -126,6 +127,14 @@ type App struct {
 	// job, so the freshly cached file gets drawn without the user having
 	// to nudge a key. Buffered (cap 1) to coalesce bursts.
 	redraw chan struct{}
+
+	// imgReadySeq increments every time the encoder pool finishes a kitty
+	// tile/animation job. The renderer compares the current value against
+	// imgReadySeen and clears gridImageKey when they differ, forcing a
+	// one-shot image re-emit so the freshly cached escape strings actually
+	// reach the terminal.
+	imgReadySeq  atomic.Uint64
+	imgReadySeen uint64
 }
 
 func nextSortMode(s string) string {

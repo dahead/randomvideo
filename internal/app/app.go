@@ -62,7 +62,7 @@ func Run(rootPath string, cfg config.AppConfig) error {
 		cellPxH:  pxH,
 		sortMode: sortNameAsc,
 	}
-	a.pool = genqueue.New(cfg, a.requestRedraw)
+	a.pool = genqueue.New(cfg, a.requestRedraw, a.imageReady)
 
 	go term.Pump(t.In(), int(t.In().Fd()), a.events)
 
@@ -84,30 +84,61 @@ func Run(rootPath string, cfg config.AppConfig) error {
 }
 
 // loop is the main event dispatcher. It multiplexes terminal input with
-// active scan results and background generator wake-ups so the UI stays
-// responsive while scanning and ffmpeg fills the cache in the background.
+// active scan results and background generator wake-ups, then paints at
+// most once per renderInterval so a busy scan or burst of encoder
+// completions never starves input handling on TTY backpressure.
 func (a *App) loop() error {
+	const renderInterval = 33 * time.Millisecond
+	tick := time.NewTicker(renderInterval)
+	defer tick.Stop()
+
+	dirty := true // initial paint
 	for {
 		select {
 		case ev := <-a.events:
 			if quit := a.handleEvent(ev); quit {
 				return nil
 			}
+			dirty = true
 		case r, ok := <-a.scanResults:
 			if !ok {
 				a.scanResults = nil
+				dirty = true
 				continue
 			}
 			a.handleScanResult(r)
+			// Drain any further results that have already arrived; this
+			// keeps a fast scan from queueing one render per file.
+			drained := 0
+		drain:
+			for drained < 4096 {
+				select {
+				case r2, ok := <-a.scanResults:
+					if !ok {
+						a.scanResults = nil
+						break drain
+					}
+					a.handleScanResult(r2)
+					drained++
+				default:
+					break drain
+				}
+			}
+			dirty = true
 		case _, ok := <-a.scanDone:
 			a.scanDone = nil
 			if ok {
 				a.handleScanComplete()
 			}
+			dirty = true
 		case <-a.redraw:
-			// A background generator completed a job; fall through to render.
+			dirty = true
+		case <-tick.C:
+			if dirty {
+				a.render()
+				dirty = false
+			}
 		}
-		a.render()
 	}
 }
 
@@ -118,6 +149,14 @@ func (a *App) requestRedraw() {
 	case a.redraw <- struct{}{}:
 	default:
 	}
+}
+
+// imageReady is the encoder-pool callback: a freshly encoded kitty tile or
+// animation just landed in the cache. Bump the seq so the next render
+// invalidates gridImageKey for a one-shot image re-emit.
+func (a *App) imageReady() {
+	a.imgReadySeq.Add(1)
+	a.requestRedraw()
 }
 
 // handleEvent routes a single term.Event; returns true when the app should quit.
@@ -192,18 +231,16 @@ func (a *App) cancelScan() {
 	}
 }
 
-// handleScanResult absorbs one scan.Result. Thumbnail generation is now
-// scheduled lazily by the renderer via scheduleThumbGen as cells become
-// visible, keyed by the actual bucket needed for the current zoom; that
-// avoids producing thumbs the user never looks at.
+// handleScanResult absorbs one scan.Result. The grid is intentionally NOT
+// invalidated per-result — the visible cell layout is stable while files
+// stream in at the end of the slice; handleScanComplete flips the version
+// once at the end (after sort) to trigger the final repaint.
 func (a *App) handleScanResult(r scan.Result) {
-	it := Item{
+	a.files = append(a.files, Item{
 		Path:    r.Path,
 		Title:   r.Title,
 		ModTime: r.ModTime,
-	}
-	a.files = append(a.files, it)
-	a.invalidateGrid()
+	})
 }
 
 // handleScanComplete finalizes a scan: persist to cache and stop the spinner.

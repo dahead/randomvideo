@@ -408,10 +408,42 @@ func (a *App) handleGridNav(e term.KeyEvent) bool {
 		if a.cursor < len(a.files)-1 {
 			a.cursor++
 		}
+	case "pgup":
+		page := a.gridPageStep()
+		a.cursor -= page
+		if a.cursor < 0 {
+			a.cursor = 0
+		}
+	case "pgdn":
+		page := a.gridPageStep()
+		a.cursor += page
+		if a.cursor >= len(a.files) {
+			a.cursor = len(a.files) - 1
+		}
 	case "home":
 		a.cursor = 0
 	case "end":
 		a.cursor = len(a.files) - 1
 	}
 	return false
+}
+
+// gridPageStep returns how many list-indices a single PgUp/PgDn jumps
+// in the grid. Equivalent to one screenful of cells based on the current
+// zoom and column count; falls back to a sensible minimum so a tiny
+// terminal still scrolls.
+func (a *App) gridPageStep() int {
+	rowH := a.gridZoom + 2 // image rows + label + gap
+	if rowH < 3 {
+		rowH = 3
+	}
+	rows := (a.rows - 4) / rowH
+	if rows < 1 {
+		rows = 1
+	}
+	step := rows * a.gridCols
+	if step < a.gridCols {
+		step = a.gridCols
+	}
+	return step
 }

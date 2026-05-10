@@ -99,7 +99,7 @@ func (a *App) renderList(b *strings.Builder) {
 		accent(sortLabel(a.sortMode)),
 	)
 	if a.loading {
-		header += "  " + dimStyle(fmt.Sprintf("scanning %s ...", a.rootPath))
+		header += "  " + dimStyle(fmt.Sprintf("scanning %s ... %d found", a.rootPath, len(a.files)))
 	}
 	a.writeLineAt(b, 1, header)
 	a.writeLineAt(b, 2, dimStyle(a.rootPath))
@@ -246,12 +246,28 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	bucket := config.PickThumbBucket((cellW - 1) * a.cellPxW)
 	a.scheduleVisibleAndAhead(startRow, rows, totalRows, bucket, cellW-1, imgRows)
 
+	// While a scan is streaming results in, suppress all kitty image
+	// emission and only paint the label rows. This keeps the TTY write
+	// volume tiny so the loop never blocks on terminal backpressure and
+	// the input pump stays drained. Once loading flips false (in
+	// handleScanComplete), the next render emits the full image set.
+	if a.loading {
+		a.gridImageKey = ""
+	}
+
 	// Cheap re-emit guard: only retransmit images when the visible-set
-	// layout changes. Cursor movement inside a stable layout just refreshes
-	// labels, which is essentially free.
-	layoutKey := fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d|%d|%d",
-		a.filesVersion, startRow, rows, a.gridCols, cellW, imgRows, cellRowH, a.cols, len(a.files), bucket)
-	emitImages := a.gridImageKey != layoutKey
+	// layout changes OR a brand-new encoded image is sitting in the cache.
+	// Cursor movement inside a stable layout just refreshes labels, which
+	// is essentially free. len(a.files) is intentionally NOT part of the
+	// key — the scan appends to the tail, the visible window stays
+	// addressable by (startRow, rows) without invalidating.
+	if seq := a.imgReadySeq.Load(); seq != a.imgReadySeen {
+		a.imgReadySeen = seq
+		a.gridImageKey = ""
+	}
+	layoutKey := fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d|%d",
+		a.filesVersion, startRow, rows, a.gridCols, cellW, imgRows, cellRowH, a.cols, bucket)
+	emitImages := !a.loading && a.gridImageKey != layoutKey
 	if emitImages {
 		b.WriteString(hd.KittyDeleteAll())
 		a.gridImageKey = layoutKey
@@ -312,7 +328,7 @@ func (a *App) writeGridHeader(b *strings.Builder) {
 		header += "  " + dimStyle("kitty inline")
 	}
 	if a.loading {
-		header += "  " + dimStyle("scanning ...")
+		header += "  " + dimStyle(fmt.Sprintf("scanning ... %d found", len(a.files)))
 	}
 	a.writeLineAt(b, 1, header)
 	a.writeLineAt(b, 2, dimStyle(a.rootPath))
