@@ -341,9 +341,28 @@ func (p *Pool) runFF(j ffJob) {
 // bucket) while one is in flight is a no-op (dedup); when the queue is
 // full at the requested priority the request is dropped silently — the
 // next render iteration will re-issue it.
+//
+// Fast path: if the output file is already on disk we return without
+// touching inflight or queue state. Skipping the worker-pool round-
+// trip for cache hits is a major perf win — without this, every grid
+// render re-issued thumb generation for every visible cell, the
+// worker hit thumb.Generate's early-return, and ffmpegDone ticked up
+// thousands of times per second on a warm cache.
 func (p *Pool) Request(path string, kind Kind, bucket, pri int) {
 	if path == "" || bucket <= 0 {
 		return
+	}
+	var outPath string
+	switch kind {
+	case KindThumb:
+		outPath = cache.ThumbnailPath(path, bucket)
+	case KindGif:
+		outPath = cache.GifPath(path, bucket)
+	}
+	if outPath != "" {
+		if _, err := os.Stat(outPath); err == nil {
+			return
+		}
 	}
 	key := fmt.Sprintf("ff|%d|w%d|%s", kind, bucket, path)
 	if _, busy := p.inflight.LoadOrStore(key, true); busy {

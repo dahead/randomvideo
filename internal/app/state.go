@@ -95,15 +95,9 @@ type App struct {
 	hdProtocol string
 	hdError    string
 
-	// gridImageKey identifies the layout snapshot that's currently painted
-	// in kitty graphics. When a render() call produces the same key, image
-	// re-emission is skipped — only the label row is rewritten so cursor
-	// movement stays cheap.
-	gridImageKey string
-
 	// filesVersion bumps every time a.files mutates (scan, sort, shuffle,
-	// delete, switchDir). Folded into gridImageKey so layout changes that
-	// keep len(files) constant still invalidate the kitty-image cache.
+	// delete, switchDir). The renderer compares it against lastFilesV to
+	// decide whether to flush kitty images and start re-emitting cells.
 	filesVersion int
 
 	// cellPxW/cellPxH are the terminal's character cell size in pixels,
@@ -129,10 +123,11 @@ type App struct {
 	redraw chan struct{}
 
 	// imgReadySeq increments every time the encoder pool finishes a kitty
-	// tile/animation job. The renderer compares the current value against
-	// imgReadySeen and clears gridImageKey when they differ, forcing a
-	// one-shot image re-emit so the freshly cached escape strings actually
-	// reach the terminal.
+	// tile/animation job. The renderer reads it once per frame so
+	// freshly cached cells are picked up by the per-cell emit loop on
+	// the next pass. We never use this to invalidate the whole layout
+	// any more — that caused full screen re-emits and the visible
+	// flicker. Cells are emitted incrementally via emittedCells.
 	imgReadySeq  atomic.Uint64
 	imgReadySeen uint64
 
@@ -141,6 +136,17 @@ type App struct {
 	// the resolved layout / cache result for cell 0. Without this,
 	// "no thumbnails" reports require re-instrumenting the binary.
 	gridDiagDone bool
+
+	// Render state tracked between frames so we can paint incrementally:
+	// ClearScreen + KittyDeleteAll only fire when the screen geometry
+	// or file set actually changes. Each thumbnail is transmitted to
+	// kitty exactly once per layoutKey — recorded in emittedCells.
+	lastMode      mode
+	lastCols      int
+	lastRows      int
+	lastFilesV    int
+	emittedLayout string       // current layoutKey emittedCells is valid for
+	emittedCells  map[int]bool // file-index → already drawn at this layout
 }
 
 func nextSortMode(s string) string {

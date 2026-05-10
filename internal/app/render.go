@@ -189,15 +189,48 @@ func (a *App) writeActivity(b *strings.Builder, row int) {
 }
 
 // render builds the current frame and writes it to the terminal in one shot.
+//
+// Frame composition is incremental: ClearScreen and the kitty
+// delete-all sequence only fire when the screen layout actually
+// changes (mode flip, terminal resize, file list invalidated). On
+// every other frame the renderer just rewrites the per-line strings
+// that have already been padded to a.cols width — they overwrite the
+// previous content of those lines without disturbing pixels in
+// between. That's what kills the flicker: stable cells stay on screen
+// untouched while new thumbnails get sent in only when they're new.
 func (a *App) render() {
 	if a.mode != modeGrid {
-		a.gridImageKey = ""
+		a.emittedLayout = ""
+		a.emittedCells = nil
 	}
 
 	var b strings.Builder
 	b.WriteString(term.CursorHide)
-	b.WriteString(term.MoveTo(1, 1))
-	b.WriteString(term.ClearScreen)
+
+	// Detect an "everything changed" condition: mode flip, terminal
+	// resized, or the file list got invalidated (sort, scan complete,
+	// delete). Only those cases warrant a full ClearScreen +
+	// KittyDeleteAll, which is the expensive part to avoid.
+	fullClear := a.lastMode != a.mode ||
+		a.lastCols != a.cols ||
+		a.lastRows != a.rows ||
+		a.lastFilesV != a.filesVersion
+	if fullClear {
+		b.WriteString(term.MoveTo(1, 1))
+		b.WriteString(term.ClearScreen)
+		// Kitty images outlive ClearScreen on a real terminal; wipe them
+		// too whenever we do a full reset, to avoid stale tiles bleeding
+		// through on the next layout.
+		if a.inlineHDEnabled() {
+			b.WriteString(hd.KittyDeleteAll())
+		}
+		a.emittedLayout = ""
+		a.emittedCells = nil
+	}
+	a.lastMode = a.mode
+	a.lastCols = a.cols
+	a.lastRows = a.rows
+	a.lastFilesV = a.filesVersion
 
 	switch a.mode {
 	case modeSearch:
@@ -482,32 +515,36 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	a.gridDiag(uint32(cellW-1), uint32(imgRows), bucket, startRow, rows)
 	a.scheduleVisibleAndAhead(startRow, rows, totalRows, bucket, cellW-1, imgRows)
 
-	// While a scan is streaming results in, suppress all kitty image
-	// emission and only paint the label rows. This keeps the TTY write
-	// volume tiny so the loop never blocks on terminal backpressure and
-	// the input pump stays drained. Once loading flips false (in
-	// handleScanComplete), the next render emits the full image set.
+	// During a scan we still suppress images entirely — labels are
+	// cheap to write and image transmission would compete with the
+	// pool's cache phase for terminal bandwidth.
 	if a.loading {
-		a.gridImageKey = ""
+		a.emittedLayout = ""
+		a.emittedCells = nil
 	}
 
-	// Cheap re-emit guard: only retransmit images when the visible-set
-	// layout changes OR a brand-new encoded image is sitting in the cache.
-	// Cursor movement inside a stable layout just refreshes labels, which
-	// is essentially free. len(a.files) is intentionally NOT part of the
-	// key — the scan appends to the tail, the visible window stays
-	// addressable by (startRow, rows) without invalidating.
-	if seq := a.imgReadySeq.Load(); seq != a.imgReadySeen {
-		a.imgReadySeen = seq
-		a.gridImageKey = ""
-	}
+	// layoutKey identifies the visible-cell geometry (window, grid
+	// shape, source-file ordering). When it changes the user effectively
+	// has a new screen: we wipe kitty images and start a fresh
+	// per-cell emit log so every visible cell paints once.
+	//
+	// Critically, an encoder completion (imgReadySeq bump) does NOT
+	// invalidate the layout. Newly cached tiles are picked up by the
+	// per-cell loop below — they appear without disturbing already-
+	// drawn cells. That's what removes the flicker.
 	layoutKey := fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d|%d",
 		a.filesVersion, startRow, rows, a.gridCols, cellW, imgRows, cellRowH, a.cols, bucket)
-	emitImages := !a.loading && a.gridImageKey != layoutKey
-	if emitImages {
-		b.WriteString(hd.KittyDeleteAll())
-		a.gridImageKey = layoutKey
+	if a.emittedLayout != layoutKey {
+		if a.inlineHDEnabled() && a.emittedLayout != "" {
+			b.WriteString(hd.KittyDeleteAll())
+		}
+		a.emittedLayout = layoutKey
+		a.emittedCells = make(map[int]bool, rows*a.gridCols)
 	}
+	// A bump on imgReadySeq doesn't trigger a wipe — we just consume it
+	// so the seen counter tracks; freshly cached cells are emitted by
+	// the per-cell loop on this same frame.
+	a.imgReadySeen = a.imgReadySeq.Load()
 
 	startY := 4
 	for r := 0; r < rows; r++ {
@@ -524,7 +561,11 @@ func (a *App) renderGridHD(b *strings.Builder) {
 			cellX := c*cellW + 1
 			cellY := startY + r*cellRowH
 
-			if emitImages {
+			// Emit the tile only if we haven't already drawn this idx
+			// at the current layout. Once drawn, the kitty image stays
+			// on screen until the next layout change clears everything;
+			// re-transmitting it every frame is what flickered.
+			if !a.loading && !a.emittedCells[idx] {
 				seq := ""
 				if a.isVideo(f.Path) {
 					seq = a.pool.KittyAnim(f.Path, bucket, uint32(cellW-1), uint32(imgRows), genqueue.PriVisible)
@@ -535,9 +576,13 @@ func (a *App) renderGridHD(b *strings.Builder) {
 				if seq != "" {
 					b.WriteString(term.MoveTo(cellY, cellX))
 					b.WriteString(seq)
+					a.emittedCells[idx] = true
 				}
 			}
 
+			// Labels are always rewritten — they're a single PadRight
+			// per cell and the cursor highlight has to stay in sync
+			// with arrow key navigation.
 			label := term.Truncate(f.Title, cellW-2)
 			label = " " + label
 			label = term.PadRight(label, cellW)

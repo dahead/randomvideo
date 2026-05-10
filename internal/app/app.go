@@ -267,8 +267,8 @@ func (a *App) requestRedraw() {
 }
 
 // imageReady is the encoder-pool callback: a freshly encoded kitty tile or
-// animation just landed in the cache. Bump the seq so the next render
-// invalidates gridImageKey for a one-shot image re-emit.
+// animation just landed in the cache. Bump the seq so the renderer's
+// per-cell loop picks the new escape string up on the next frame.
 func (a *App) imageReady() {
 	a.imgReadySeq.Add(1)
 	a.requestRedraw()
@@ -295,7 +295,6 @@ func (a *App) handleEvent(ev term.Event) bool {
 // changed so that any cached kitty image layout is rebuilt on the next frame.
 func (a *App) invalidateGrid() {
 	a.filesVersion++
-	a.gridImageKey = ""
 }
 
 // loadCachedFiles populates a.files from the on-disk scan cache for rootPath.
