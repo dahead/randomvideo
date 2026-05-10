@@ -309,6 +309,14 @@ func (a *App) writeLineAt(b *strings.Builder, row int, s string) {
 }
 
 func (a *App) renderSearch(b *strings.Builder) {
+	// Wipe kitty images first — otherwise the previous grid's
+	// thumbnails sit on top of the modal card. Same trick as the
+	// history / overlay modals.
+	if a.inlineHDEnabled() {
+		b.WriteString(hd.KittyDeleteAll())
+		a.emittedLayout = ""
+		a.emittedCells = nil
+	}
 	a.renderBackdrop(b)
 
 	hint := hk("ENTR") + dimStyle(" search   ") +
@@ -619,18 +627,24 @@ func (a *App) renderGridHD(b *strings.Builder) {
 			// The kitty image-id is derived from the source path for
 			// every layer, so each upgrade replaces the previous
 			// transmission in place — no flicker, no black gap.
+			// Every cell drawn here is by definition inside the viewport,
+			// so all encode-on-miss requests MUST use PriVisible — that
+			// puts them in Q0/Q1 of the encoder pool, ahead of every
+			// look-ahead and background encode. With PriAhead they ended
+			// up in Q3 behind ~4000 background gif encodes and the user
+			// never saw the viewport animation.
 			if !a.loading {
 				current := a.emittedCells[idx]
 				cc, cr := uint32(cellW-1), uint32(imgRows)
 				best := qNone
 				bestSeq := ""
 				if a.cfg.GifEnabled && a.isVideo(f.Path) {
-					if seq := a.pool.KittyAnim(f.Path, bucket, cc, cr, genqueue.PriAhead); seq != "" {
+					if seq := a.pool.KittyAnim(f.Path, bucket, cc, cr, genqueue.PriVisible); seq != "" {
 						best, bestSeq = qAnim, seq
 					}
 				}
 				if best < qTileOpt {
-					if seq := a.pool.KittyTile(f.Path, bucket, cc, cr, genqueue.PriAhead); seq != "" {
+					if seq := a.pool.KittyTile(f.Path, bucket, cc, cr, genqueue.PriVisible); seq != "" {
 						best, bestSeq = qTileOpt, seq
 					}
 				}
@@ -866,14 +880,15 @@ func (a *App) renderHistory(b *strings.Builder) {
 }
 
 func (a *App) renderDirInput(b *strings.Builder) {
-	switch a.prevMode {
-	case modeList:
-		a.renderList(b)
-	case modeGrid:
-		a.renderGrid(b)
-	default:
-		a.renderBackdrop(b)
+	// Wipe kitty images first — same as renderSearch / renderHistory:
+	// otherwise the previous grid's thumbnails would obscure the
+	// modal card.
+	if a.inlineHDEnabled() {
+		b.WriteString(hd.KittyDeleteAll())
+		a.emittedLayout = ""
+		a.emittedCells = nil
 	}
+	a.renderBackdrop(b)
 
 	hint := hk("ENTR") + dimStyle(" confirm   ") + hk("ESC") + dimStyle(" cancel")
 
