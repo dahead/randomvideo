@@ -204,14 +204,17 @@ func (a *App) loop() error {
 			}
 			dirty = true
 		case _, ok := <-a.scanDone:
+			// scan.FindConcurrent only ever close()s this channel — it
+			// never sends a value — so ok is always false. The previous
+			// `if ok` guard meant handleScanComplete never fired and
+			// a.loading stayed true forever, which suppressed every
+			// kitty image emit downstream. Always finalize on close.
 			logger.Event("scan_done_received",
 				logger.F("ok", ok),
 				logger.F("files", len(a.files)),
 			)
 			a.scanDone = nil
-			if ok {
-				a.handleScanComplete()
-			}
+			a.handleScanComplete()
 			dirty = true
 		case <-a.redraw:
 			dirty = true

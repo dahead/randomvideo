@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -93,12 +94,18 @@ type Pool struct {
 	animLRU *lruCache
 
 	// Live counters for the UI activity indicators.
-	ffmpegRunning atomic.Int32
-	encodeRunning atomic.Int32
-	ffmpegDone    atomic.Int64
-	encodeDone    atomic.Int64
-	ffmpegFailed  atomic.Int64
-	encodeFailed  atomic.Int64
+	// ffmpegInflight = queued+running ffmpeg jobs; ffmpegRunning is just
+	// the running subset. Same for encode. The renderer's "all done"
+	// LED needs the inflight=0 signal — Done>0 alone fires after a single
+	// completion which is misleading when many jobs are still queued.
+	ffmpegInflight atomic.Int32
+	encodeInflight atomic.Int32
+	ffmpegRunning  atomic.Int32
+	encodeRunning  atomic.Int32
+	ffmpegDone     atomic.Int64
+	encodeDone     atomic.Int64
+	ffmpegFailed   atomic.Int64
+	encodeFailed   atomic.Int64
 
 	// Last job snapshot — what a worker started most recently. Read by
 	// the renderer once per frame for the "creating thumbnail/gif/…"
@@ -118,21 +125,25 @@ type LastJob struct {
 
 // Stats is a renderer-friendly snapshot of pool counters.
 type Stats struct {
-	FFRunning    int32
-	FFDone       int64
-	FFFailed     int64
-	EncRunning   int32
-	EncDone      int64
-	EncFailed    int64
-	InflightTot  int64
+	FFInflight  int32 // queued + running ffmpeg jobs
+	FFRunning   int32 // currently executing ffmpeg jobs
+	FFDone      int64
+	FFFailed    int64
+	EncInflight int32 // queued + running encode jobs
+	EncRunning  int32 // currently executing encode jobs
+	EncDone     int64
+	EncFailed   int64
+	InflightTot int64
 }
 
 // Stats returns a snapshot of all live counters.
 func (p *Pool) Stats() Stats {
 	return Stats{
+		FFInflight:  p.ffmpegInflight.Load(),
 		FFRunning:   p.ffmpegRunning.Load(),
 		FFDone:      p.ffmpegDone.Load(),
 		FFFailed:    p.ffmpegFailed.Load(),
+		EncInflight: p.encodeInflight.Load(),
 		EncRunning:  p.encodeRunning.Load(),
 		EncDone:     p.encodeDone.Load(),
 		EncFailed:   p.encodeFailed.Load(),
@@ -292,6 +303,7 @@ func (p *Pool) ffmpegWorker() {
 
 func (p *Pool) runFF(j ffJob) {
 	defer p.inflightCount.Add(-1)
+	defer p.ffmpegInflight.Add(-1)
 	defer p.inflight.Delete(j.inflightKey)
 
 	kindLabel := "thumb"
@@ -338,6 +350,7 @@ func (p *Pool) Request(path string, kind Kind, bucket, pri int) {
 		return
 	}
 	p.inflightCount.Add(1)
+	p.ffmpegInflight.Add(1)
 
 	j := ffJob{path: path, kind: kind, bucket: bucket, inflightKey: key}
 	select {
@@ -348,6 +361,7 @@ func (p *Pool) Request(path string, kind Kind, bucket, pri int) {
 		// scheduler on a full channel.
 		p.inflight.Delete(key)
 		p.inflightCount.Add(-1)
+		p.ffmpegInflight.Add(-1)
 	}
 }
 
@@ -397,6 +411,7 @@ func (p *Pool) scheduleTileEncode(thumbPath string, key tileKey, pri int) {
 		return
 	}
 	p.inflightCount.Add(1)
+	p.encodeInflight.Add(1)
 
 	j := encJob{
 		isAnim:      false,
@@ -409,6 +424,7 @@ func (p *Pool) scheduleTileEncode(thumbPath string, key tileKey, pri int) {
 	default:
 		p.inflight.Delete(jkey)
 		p.inflightCount.Add(-1)
+		p.encodeInflight.Add(-1)
 	}
 }
 
@@ -444,6 +460,7 @@ func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey, pri int)
 		return
 	}
 	p.inflightCount.Add(1)
+	p.encodeInflight.Add(1)
 
 	j := encJob{
 		isAnim:      true,
@@ -457,6 +474,7 @@ func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey, pri int)
 	default:
 		p.inflight.Delete(jkey)
 		p.inflightCount.Add(-1)
+		p.encodeInflight.Add(-1)
 	}
 }
 
@@ -500,6 +518,7 @@ func (p *Pool) encodeWorker() {
 
 func (p *Pool) runEncode(j encJob) {
 	defer p.inflightCount.Add(-1)
+	defer p.encodeInflight.Add(-1)
 	defer p.inflight.Delete(j.inflightKey)
 
 	kindLabel := "tile"
@@ -513,14 +532,24 @@ func (p *Pool) runEncode(j encJob) {
 	if j.isAnim {
 		g, err := hd.LoadGIF(j.fsPath)
 		if err != nil {
+			// Common race: ffmpeg is still writing the GIF, os.Stat
+			// already shows the file (because O_CREATE flipped the
+			// inode), but the bytes aren't all there. The next render
+			// re-issues the schedule and we'll succeed once ffmpeg
+			// finishes. Don't count as a "failure" — it skews the LED
+			// indicator and floods the log.
+			if isTransientReadErr(err) {
+				return
+			}
 			p.encodeFailed.Add(1)
 			logger.Error("kitty anim load", err, logger.F("path", j.fsPath))
 			return
 		}
 		frames, delays := hd.ComposeFrames(g)
 		if len(frames) == 0 {
-			p.encodeFailed.Add(1)
-			logger.Warn("kitty anim no frames", logger.F("path", j.fsPath))
+			// Same root cause as the EOF case above — sometimes the file
+			// is large enough to parse a header but contains no frames
+			// yet. Treat as transient.
 			return
 		}
 		id := gifKittyID(j.srcPath)
@@ -536,6 +565,9 @@ func (p *Pool) runEncode(j encJob) {
 	} else {
 		img, err := hd.LoadImage(j.fsPath)
 		if err != nil {
+			if isTransientReadErr(err) {
+				return
+			}
 			p.encodeFailed.Add(1)
 			logger.Error("kitty tile load", err, logger.F("path", j.fsPath))
 			return
@@ -554,6 +586,21 @@ func (p *Pool) runEncode(j encJob) {
 	if p.onEncReady != nil {
 		p.onEncReady()
 	}
+}
+
+// isTransientReadErr classifies decode failures that almost certainly
+// stem from a half-written file (ffmpeg is still finishing it). The
+// renderer will re-issue the schedule on its next pass; counting these
+// as permanent failures would flip the encode LED to "errored".
+func isTransientReadErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	// stdlib jpeg/png/gif decoders all surface short-read situations
+	// as either io.ErrUnexpectedEOF or a wrapped variant containing
+	// "unexpected EOF" in the message.
+	return strings.Contains(s, "unexpected EOF")
 }
 
 // gifKittyID derives a stable kitty image id from a file path. The id is

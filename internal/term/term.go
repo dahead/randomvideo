@@ -74,6 +74,16 @@ func (t *Term) Restore() {
 	t.oldState = nil
 }
 
+// NewVirtual builds a Term backed by an arbitrary in/out pair without
+// touching the real TTY (no raw mode, no alt screen, no mouse tracking).
+// Used by --replay for scripted, headless runs of the real UI loop.
+//
+// Cols/rows are fixed at construction; QueryCellPixelSize and any
+// other terminal-roundtrip helpers should be skipped by callers.
+func NewVirtual(in, out *os.File) *Term {
+	return &Term{in: in, out: out, fd: int(in.Fd()), oldState: nil}
+}
+
 // Size returns the current terminal dimensions.
 func (t *Term) Size() (cols, rows int, err error) {
 	return term.GetSize(t.fd)

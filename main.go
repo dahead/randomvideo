@@ -17,9 +17,11 @@ func main() {
 	var (
 		headless   = flag.Bool("headless", false, "run without TUI: scan and exit (for self-tests)")
 		selftest   = flag.Bool("selftest", false, "run full pipeline self-test (scan + cache + kitty encode), reports PASS/FAIL")
+		replay     = flag.Bool("replay", false, "run TUI loop in replay mode: virtual TTY, scriptable keystrokes (--script <path>)")
+		scriptFile = flag.String("script", "", "replay: path to script file (key/text/wait/quit commands)")
 		filterFlag = flag.String("filter", "", "headless: filter substring applied during scan")
 		waitCache  = flag.Bool("wait-cache", false, "headless: also schedule encoder pool and wait until it drains")
-		hlTimeout  = flag.Duration("timeout", 5*time.Minute, "headless / selftest: hard timeout")
+		hlTimeout  = flag.Duration("timeout", 5*time.Minute, "headless / selftest / replay: hard timeout")
 		hlVisible  = flag.Int("visible", 80, "headless: how many leading files to pre-cache when --wait-cache is set")
 		stSample   = flag.Int("sample", 10, "selftest: how many files to schedule + verify")
 	)
@@ -66,6 +68,12 @@ func main() {
 
 	if *selftest {
 		code := app.RunSelfTest(rootPath, *stSample, *hlTimeout, cfg)
+		logger.Event("app_exit_normal", logger.F("code", code))
+		os.Exit(code)
+	}
+
+	if *replay {
+		code := app.RunReplay(rootPath, *scriptFile, *hlTimeout, cfg)
 		logger.Event("app_exit_normal", logger.F("code", code))
 		os.Exit(code)
 	}

@@ -76,9 +76,15 @@ const colRed = "\x1b[38;5;196m"
 //	pos 2 = CACHE (ffmpeg) red=not started, yellow=in progress, green=done
 //	pos 3 = THUMB (encode) red=not started, yellow=in progress, green=done
 //
-// "Not started" means: a scan was never run yet OR the cache phase
-// hasn't begun OR no encoder job has finished. "Done" means: all
-// known-needed work for the current file set has completed.
+// Strict semantics:
+//   - red    = nothing has happened yet for this stage
+//   - yellow = at least one job is queued or running RIGHT NOW
+//   - green  = no jobs queued or running AND at least one job has
+//              completed successfully → safe to call "done"
+//
+// Done>0 alone is misleading because the visible/look-ahead scheduler
+// keeps re-queueing as the user scrolls; the LED would briefly show
+// green between jobs even though more work is on its way.
 func (a *App) indicatorStrip() string {
 	scanCol := colRed
 	if a.loading {
@@ -91,13 +97,13 @@ func (a *App) indicatorStrip() string {
 	if a.pool != nil {
 		st := a.pool.Stats()
 		switch {
-		case st.FFRunning > 0:
+		case st.FFInflight > 0:
 			cacheCol = colYellow
 		case st.FFDone > 0:
 			cacheCol = colGreen
 		}
 		switch {
-		case st.EncRunning > 0:
+		case st.EncInflight > 0:
 			encCol = colYellow
 		case st.EncDone > 0:
 			encCol = colGreen
