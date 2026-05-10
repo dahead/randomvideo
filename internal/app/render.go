@@ -187,17 +187,26 @@ func (a *App) activityLine() string {
 	return dimStyle(counter + ":  " + name)
 }
 
+// indicatorReservedCols is how much horizontal space the renderer keeps
+// clear on row 1 for the tri-dot LED strip. Five visible cells for the
+// LEDs themselves ("● ● ●") plus a 2-cell right safety margin so a
+// font that draws ● slightly wider than 1 cell (some fonts in ghostty
+// do) doesn't push the rightmost dot off-screen. Headers must pad
+// only up to (a.cols - indicatorReservedCols) so they don't clobber
+// the LEDs each frame — that overwrite-then-rewrite cycle was the
+// "all three LEDs flicker together" symptom.
+const indicatorReservedCols = 5 + 2
+
 // writeIndicators paints the tri-dot LED status group right-aligned on
-// the very top row (row 1), past the existing header text.
-//
-// Off-by-one note: terminal columns are 1-based, so a w-wide string
-// flush to the right edge starts at col = a.cols - w + 1, not a.cols
-// - w (which would leave the rightmost cell blank and look like the
-// last LED is missing).
+// the very top row (row 1). The strip occupies the rightmost
+// indicatorReservedCols cells; everything to its left is left
+// untouched (writeGridHeader / renderList already padded the header up
+// to the LED-zone boundary, so there's no overwrite race).
 func (a *App) writeIndicators(b *strings.Builder) {
 	leds := a.indicatorStrip()
 	w := term.VisibleWidth(leds)
-	col := a.cols - w + 1
+	// Right-align with a 2-cell safety margin from the terminal edge.
+	col := a.cols - w - 1
 	if col < 1 {
 		col = 1
 	}
@@ -324,6 +333,21 @@ func (a *App) writeLineAt(b *strings.Builder, row int, s string) {
 	b.WriteString(term.PadRight(s, a.cols))
 }
 
+// writeLineAtReserveRight is like writeLineAt but pads only up to
+// (a.cols - reserveRight) so a right-anchored element (typically the
+// LED indicator strip) isn't overwritten by the line's trailing
+// padding. Without this, every render's header pad clobbers the LED
+// zone with spaces for a few microseconds before writeIndicators
+// repaints — visible as synchronous "all LEDs flicker together".
+func (a *App) writeLineReserveRight(b *strings.Builder, row int, s string, reserveRight int) {
+	w := a.cols - reserveRight
+	if w < 1 {
+		w = 1
+	}
+	b.WriteString(term.MoveTo(row, 1))
+	b.WriteString(term.PadRight(s, w))
+}
+
 func (a *App) renderSearch(b *strings.Builder) {
 	// Wipe kitty images first — otherwise the previous grid's
 	// thumbnails sit on top of the modal card. Same trick as the
@@ -363,7 +387,7 @@ func (a *App) renderList(b *strings.Builder) {
 	if a.loading {
 		header += "  " + scanPulse(len(a.files))
 	}
-	a.writeLineAt(b, 1, header)
+	a.writeLineReserveRight(b, 1, header, indicatorReservedCols)
 	a.writeLineAt(b, 2, section("source")+" "+dimStyle(a.rootPath))
 
 	visible := a.listVisibleRows()
@@ -780,7 +804,7 @@ func (a *App) writeGridHeader(b *strings.Builder) {
 	if a.loading {
 		header += "  " + scanPulse(len(a.files))
 	}
-	a.writeLineAt(b, 1, header)
+	a.writeLineReserveRight(b, 1, header, indicatorReservedCols)
 	a.writeLineAt(b, 2, section("source")+" "+dimStyle(a.rootPath))
 }
 
