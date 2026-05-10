@@ -20,7 +20,6 @@ const (
 	modeGrid
 	modeHistory
 	modeDirInput
-	modeHelp
 	modeOverlay
 	modeConfirmDelete
 	modeHDPreview

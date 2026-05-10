@@ -37,10 +37,16 @@ func FindConcurrent(ctx context.Context, root, term string, results chan<- Resul
 		workers = maxScanWorkers
 	}
 
-	logger.Logf("scan start: root=%s term=%q workers=%d cpu=%d%%", root, term, workers, pct)
+	logger.Event("scan_walk_start",
+		logger.F("root", root),
+		logger.F("filter", term),
+		logger.F("workers", workers),
+		logger.F("cpu_percent", pct),
+	)
 
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
+	startedAt := time.Now()
 
 	var walk func(dir string)
 	walk = func(dir string) {
@@ -108,7 +114,10 @@ func FindConcurrent(ctx context.Context, root, term string, results chan<- Resul
 		wg.Wait()
 		close(results)
 		close(done)
-		logger.Logf("scan complete")
+		logger.Event("scan_walk_done",
+			logger.F("root", root),
+			logger.F("duration_ms", time.Since(startedAt).Milliseconds()),
+		)
 	}()
 }
 

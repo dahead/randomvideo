@@ -151,10 +151,17 @@ func Run(rootPath string, cfg config.AppConfig) error {
 // active scan results and background generator wake-ups, then paints at
 // most once per renderInterval so a busy scan or burst of encoder
 // completions never starves input handling on TTY backpressure.
+//
+// A heartbeat timer fires every 2 s and emits a structured snapshot of
+// the loop's state to the NDJSON log: loading flag, files count, dirty
+// flag, channel-still-open flags, pool counters. That gives an external
+// "is anything happening?" trace when the user reports the UI is stuck.
 func (a *App) loop() error {
 	const renderInterval = 33 * time.Millisecond
 	tick := time.NewTicker(renderInterval)
 	defer tick.Stop()
+	heartbeat := time.NewTicker(2 * time.Second)
+	defer heartbeat.Stop()
 
 	dirty := true // initial paint
 	for {
@@ -166,6 +173,9 @@ func (a *App) loop() error {
 			dirty = true
 		case r, ok := <-a.scanResults:
 			if !ok {
+				logger.Event("scan_results_closed",
+					logger.F("files", len(a.files)),
+				)
 				a.scanResults = nil
 				dirty = true
 				continue
@@ -179,6 +189,10 @@ func (a *App) loop() error {
 				select {
 				case r2, ok := <-a.scanResults:
 					if !ok {
+						logger.Event("scan_results_closed",
+							logger.F("files", len(a.files)),
+							logger.F("during_drain", true),
+						)
 						a.scanResults = nil
 						break drain
 					}
@@ -190,6 +204,10 @@ func (a *App) loop() error {
 			}
 			dirty = true
 		case _, ok := <-a.scanDone:
+			logger.Event("scan_done_received",
+				logger.F("ok", ok),
+				logger.F("files", len(a.files)),
+			)
 			a.scanDone = nil
 			if ok {
 				a.handleScanComplete()
@@ -199,9 +217,39 @@ func (a *App) loop() error {
 			dirty = true
 		case <-tick.C:
 			if dirty {
+				t0 := time.Now()
 				a.render()
 				dirty = false
+				if took := time.Since(t0); took > 100*time.Millisecond {
+					logger.Warn("slow render",
+						logger.F("took_ms", took.Milliseconds()),
+						logger.F("mode", int(a.mode)),
+						logger.F("files", len(a.files)),
+					)
+				}
 			}
+		case <-heartbeat.C:
+			fields := []logger.Field{
+				logger.F("loading", a.loading),
+				logger.F("files", len(a.files)),
+				logger.F("dirty", dirty),
+				logger.F("scan_results_open", a.scanResults != nil),
+				logger.F("scan_done_open", a.scanDone != nil),
+				logger.F("mode", int(a.mode)),
+			}
+			if a.pool != nil {
+				st := a.pool.Stats()
+				fields = append(fields,
+					logger.F("ff_run", st.FFRunning),
+					logger.F("ff_done", st.FFDone),
+					logger.F("ff_failed", st.FFFailed),
+					logger.F("enc_run", st.EncRunning),
+					logger.F("enc_done", st.EncDone),
+					logger.F("enc_failed", st.EncFailed),
+					logger.F("inflight", st.InflightTot),
+				)
+			}
+			logger.Event("loop_heartbeat", fields...)
 		}
 	}
 }

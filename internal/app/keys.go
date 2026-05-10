@@ -18,9 +18,6 @@ import (
 // renderer.
 func (a *App) handleKey(e term.KeyEvent) bool {
 	switch a.mode {
-	case modeHelp:
-		a.mode = a.prevMode
-		return false
 	case modeOverlay:
 		a.mode = a.prevMode
 		return false
@@ -228,11 +225,7 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	// Plain letters and symbols deliberately do nothing here so future
 	// filter/path inputs can stay free.
 	switch e.Key {
-	case "f1":
-		a.prevMode = a.mode
-		a.mode = modeHelp
-		return false
-	case "f2":
+	case "f1", "f2":
 		a.prevMode = a.mode
 		a.mode = modeOverlay
 		return false
@@ -299,10 +292,13 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	case "shift+delete":
 		a.requestDelete(true)
 		return false
-	case "ctrl+up":
+	// Zoom: Ctrl + plus/minus (key next to 0 on most keyboards). Modifier-
+	// arrow combos are kept as a portable fallback because not every
+	// terminal sends a distinguishable code for Ctrl+Plus.
+	case "ctrl++", "ctrl+=", "ctrl+up":
 		a.bumpZoom(+1)
 		return false
-	case "ctrl+down":
+	case "ctrl+-", "ctrl+_", "ctrl+down":
 		a.bumpZoom(-1)
 		return false
 	case "ctrl+right":

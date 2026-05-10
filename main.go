@@ -15,11 +15,13 @@ import (
 
 func main() {
 	var (
-		headless    = flag.Bool("headless", false, "run without TUI: scan and exit (for self-tests)")
-		filterFlag  = flag.String("filter", "", "headless: filter substring applied during scan")
-		waitCache   = flag.Bool("wait-cache", false, "headless: also schedule encoder pool and wait until it drains")
-		hlTimeout   = flag.Duration("timeout", 5*time.Minute, "headless: hard timeout for scan + cache phase")
-		hlVisible   = flag.Int("visible", 80, "headless: how many leading files to pre-cache when --wait-cache is set")
+		headless   = flag.Bool("headless", false, "run without TUI: scan and exit (for self-tests)")
+		selftest   = flag.Bool("selftest", false, "run full pipeline self-test (scan + cache + kitty encode), reports PASS/FAIL")
+		filterFlag = flag.String("filter", "", "headless: filter substring applied during scan")
+		waitCache  = flag.Bool("wait-cache", false, "headless: also schedule encoder pool and wait until it drains")
+		hlTimeout  = flag.Duration("timeout", 5*time.Minute, "headless / selftest: hard timeout")
+		hlVisible  = flag.Int("visible", 80, "headless: how many leading files to pre-cache when --wait-cache is set")
+		stSample   = flag.Int("sample", 10, "selftest: how many files to schedule + verify")
 	)
 	flag.Parse()
 
@@ -60,6 +62,12 @@ func main() {
 		if !*headless {
 			config.AddLastDir(rootPath)
 		}
+	}
+
+	if *selftest {
+		code := app.RunSelfTest(rootPath, *stSample, *hlTimeout, cfg)
+		logger.Event("app_exit_normal", logger.F("code", code))
+		os.Exit(code)
 	}
 
 	if *headless {

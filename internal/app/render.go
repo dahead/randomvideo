@@ -65,34 +65,42 @@ func section(name string) string {
 	return colCyan + "::" + name + styleReset
 }
 
+// colRed is xterm-256 #196 (bright red). Used for "not started yet"
+// indicators, distinct from the cyberpunk magenta error tone.
+const colRed = "\x1b[38;5;196m"
+
 // indicatorStrip is the tri-dot status group that lives at the top
 // right of every screen. Three coloured ● bullets, no letters:
-//   pos 1 = scan     green=idle, yellow=loading, magenta=error
-//   pos 2 = cache    green=idle, yellow=ffmpeg-running, magenta=ffmpeg-failed
-//   pos 3 = encode   green=idle, yellow=encoder-running, magenta=encode-failed
 //
-// Visible width is exactly 7 columns: "● ● ● " (with a trailing space
-// to keep the rightmost dot one column off the screen edge).
+//	pos 1 = SCAN          red=not started, yellow=in progress, green=done
+//	pos 2 = CACHE (ffmpeg) red=not started, yellow=in progress, green=done
+//	pos 3 = THUMB (encode) red=not started, yellow=in progress, green=done
+//
+// "Not started" means: a scan was never run yet OR the cache phase
+// hasn't begun OR no encoder job has finished. "Done" means: all
+// known-needed work for the current file set has completed.
 func (a *App) indicatorStrip() string {
-	scanCol := colGreen
-	if a.errorMessage != "" {
-		scanCol = colMagenta
-	} else if a.loading {
+	scanCol := colRed
+	if a.loading {
 		scanCol = colYellow
+	} else if len(a.files) > 0 {
+		scanCol = colGreen
 	}
-	cacheCol := colGreen
-	encCol := colGreen
+	cacheCol := colRed
+	encCol := colRed
 	if a.pool != nil {
 		st := a.pool.Stats()
-		if st.FFFailed > 0 {
-			cacheCol = colMagenta
-		} else if st.FFRunning > 0 {
+		switch {
+		case st.FFRunning > 0:
 			cacheCol = colYellow
+		case st.FFDone > 0:
+			cacheCol = colGreen
 		}
-		if st.EncFailed > 0 {
-			encCol = colMagenta
-		} else if st.EncRunning > 0 {
+		switch {
+		case st.EncRunning > 0:
 			encCol = colYellow
+		case st.EncDone > 0:
+			encCol = colGreen
 		}
 	}
 	return scanCol + "●" + styleReset + " " +
@@ -196,8 +204,6 @@ func (a *App) render() {
 		a.renderHistory(&b)
 	case modeDirInput:
 		a.renderDirInput(&b)
-	case modeHelp:
-		a.renderHelp(&b)
 	case modeOverlay:
 		a.renderOverlay(&b)
 	case modeConfirmDelete:
@@ -222,11 +228,15 @@ func (a *App) render() {
 }
 
 // writeStatusFooter paints the bottom-most line of the screen with the
-// CP2077-style identity strip: "カタカナ // RANDOMVIDEO // [STATE]".
-// The state token reflects the current activity (READY / SCAN / ERR).
+// CP2077-style identity strip. ASCII only — Iosevka renders without CJK
+// glyphs, so the previous カタカナ marker showed as garbage in the user's
+// session.
+//
+// Format: "<<NCPD>> // RANDOMVIDEO // [STATE]"
+// State reflects the current activity (READY / SCAN / ERR).
 func (a *App) writeStatusFooter(b *strings.Builder) {
 	state := "READY"
-	stateCol := colCyan
+	stateCol := colGreen
 	if a.errorMessage != "" {
 		state = "ERR"
 		stateCol = colMagenta
@@ -234,7 +244,7 @@ func (a *App) writeStatusFooter(b *strings.Builder) {
 		state = "SCAN"
 		stateCol = colYellow
 	}
-	left := dimStyle("カタカナ") + dimStyle(" // ") + cyanS("RANDOMVIDEO") + dimStyle(" // ") +
+	left := dimStyle("<<NCPD>>") + dimStyle(" // ") + cyanS("RANDOMVIDEO") + dimStyle(" // ") +
 		colYellow + "[" + styleReset + stateCol + state + styleReset + colYellow + "]" + styleReset
 	a.writeLineAt(b, a.rows, left)
 }
@@ -309,21 +319,19 @@ func (a *App) renderList(b *strings.Builder) {
 	}
 }
 
+// listFooterHint shows only the minimum set of hotkeys; the full table
+// is one keypress away via F1 / F2 (overlay) so we don't crowd the UI.
 func listFooterHint() string {
 	return hk("ENTR") + dimStyle(":open  ") +
-		hk("F1") + dimStyle(":help  ") +
-		hk("F2") + dimStyle(":overlay  ") +
+		hk("F1") + dimStyle(":overlay  ") +
 		hk("F3") + dimStyle(":dir  ") +
 		hk("F4") + dimStyle(":filter  ") +
-		hk("F5") + dimStyle(":rescan  ") +
 		hk("F7") + dimStyle(":history  ") +
-		hk("F8") + dimStyle(":HD  ") +
 		hk("F9") + dimStyle(":random  ") +
 		hk("F10") + dimStyle(":shuffle  ") +
 		hk("F11") + dimStyle(":sort  ") +
 		hk("TAB") + dimStyle(":grid  ") +
-		hk("DEL") + dimStyle(":trash  ") +
-		hk("^UP/DN") + dimStyle(":zoom  ") +
+		hk("^+/-") + dimStyle(":zoom  ") +
 		hk("^L/R") + dimStyle(":cols  ") +
 		hk("^C") + dimStyle(":quit")
 }
@@ -831,15 +839,6 @@ func (a *App) drawCenteredCard(b *strings.Builder, title string, lines []string,
 	b.WriteString(accent("╚") + accent(border) + accent("╝"))
 }
 
-func (a *App) renderHelp(b *strings.Builder) {
-	a.writeLineAt(b, 1, accentB("KEYBOARD SHORTCUTS"))
-	rows := shortcutTable()
-	for i, r := range rows {
-		a.writeLineAt(b, 3+i, fmt.Sprintf("  %s  %s", hk(r[0]), dimStyle(r[1])))
-	}
-	a.writeLineAt(b, a.rows-2, dimStyle("press any key to close"))
-}
-
 func (a *App) renderOverlay(b *strings.Builder) {
 	switch a.prevMode {
 	case modeGrid:
@@ -972,8 +971,7 @@ func shortcutTable() [][2]string {
 		{"TAB", "Toggle list / grid view"},
 		{"DEL", "Move selected file to trash (with confirm)"},
 		{"S+DEL", "Permanently delete file (with confirm)"},
-		{"F1", "Full help screen"},
-		{"F2", "Toggle this overlay"},
+		{"F1 / F2", "Toggle this overlay"},
 		{"F3", "Open a different directory"},
 		{"F4", "Re-enter the filter prompt"},
 		{"F5", "Rescan directory"},
@@ -983,8 +981,8 @@ func shortcutTable() [][2]string {
 		{"F9", "Open a random file"},
 		{"F10", "Shuffle file list"},
 		{"F11", "Cycle sort: name/modified asc/desc"},
-		{"^UP/DN", "Zoom in / out (cell row height)"},
-		{"^L/R", "Decrease / increase grid columns"},
+		{"^+/^-", "Zoom in / out (cell row height)"},
+		{"^L/^R", "Decrease / increase grid columns"},
 		{"ESC", "Back to filter / close modal"},
 		{"^C", "Quit (always works, even on a stuck UI)"},
 	}
