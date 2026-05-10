@@ -87,8 +87,13 @@ type Pool struct {
 	ffQ  [4]chan ffJob
 	encQ [4]chan encJob
 
-	inflight      sync.Map
+	inflight      sync.Map // dedup key → *inflightVal
 	inflightCount atomic.Int64
+
+	// Monotonic generation counter. Bumped on every job push and on
+	// every promotion so workers can detect stale queue entries from
+	// before a promotion and silently drop them.
+	generation atomic.Uint64
 
 	onFFReady  func()
 	onEncReady func()
@@ -241,12 +246,21 @@ func (p *Pool) markJob(kind, path string) {
 // through the same worker, only the on-disk path and the ffmpeg
 // `fps=` denominator change. Frames is part of the inflight dedup key
 // so a hi gif doesn't suppress a lo gif of the same video.
+//
+// generation is the inflight-value's generation at queue-push time. A
+// later promotion (PriAhead → PriVisible for the same key) bumps the
+// inflight value's generation and pushes a fresh job into the higher
+// priority queue. The worker compares generations on pop and silently
+// drops any entry that's no longer the current one — that's how a
+// promoted job overtakes the stale one without us needing to pluck
+// items out of FIFO channels.
 type ffJob struct {
 	path        string
 	kind        Kind
 	bucket      int
 	frames      int // KindGif only; 0 for KindThumb
 	pri         int // PriVisible | PriAhead | PriUpgrade
+	generation  uint64
 	inflightKey string
 }
 
@@ -258,6 +272,9 @@ type ffJob struct {
 // each other in place — without that the renderer stacked two
 // independent kitty placements at the same cell, which produced the
 // "thumbnail goes black while gif is still loading" flicker.
+//
+// generation behaves the same as ffJob.generation — a stale entry
+// from a pre-promotion enqueue is discarded on pop.
 type encJob struct {
 	isAnim      bool
 	srcPath     string
@@ -265,7 +282,22 @@ type encJob struct {
 	tileK       tileKey
 	animK       animKey
 	pri         int // PriVisible | PriAhead (for animEncViewInflight bookkeeping)
+	generation  uint64
 	inflightKey string
+}
+
+// inflightVal is the value stored in Pool.inflight. Tracks the highest
+// priority any caller has requested for a given dedup key plus the
+// generation of the job currently considered "live" for that key. A
+// promotion (lower-pri Request followed by higher-pri Request) bumps
+// the generation and re-enqueues at the higher priority; the original
+// queue entry is now stale and gets dropped at pop time. Both fields
+// are atomic so promotion (writer) and worker pop (reader) don't race
+// on contents — pointer identity in sync.Map handles the map-level
+// race separately.
+type inflightVal struct {
+	pri        atomic.Int32
+	generation atomic.Uint64
 }
 
 // New starts the worker goroutines and returns a ready-to-use Pool.
@@ -411,12 +443,39 @@ func (p *Pool) ffmpegWorker() {
 	}
 }
 
+// isLiveJob returns true when the inflight entry for key still has the
+// generation we were enqueued with. A promoted job overwrites the
+// inflight entry's generation; the original entry then pops as stale
+// and is dropped without bookkeeping side effects.
+func (p *Pool) isLiveJob(key string, gen uint64) bool {
+	v, ok := p.inflight.Load(key)
+	if !ok {
+		return false
+	}
+	return v.(*inflightVal).generation.Load() == gen
+}
+
 func (p *Pool) runFF(j ffJob) {
+	// Stale-generation check: a higher-priority promotion has
+	// overtaken us. Drop silently — bookkeeping for the original
+	// low-pri push still matches the active (promoted) entry, so
+	// we must NOT decrement counters here.
+	if !p.isLiveJob(j.inflightKey, j.generation) {
+		return
+	}
 	defer p.inflightCount.Add(-1)
 	defer func() {
+		// j.pri reflects what the worker BELIEVED when it popped;
+		// the promoted entry's effective pri may differ. Use the
+		// CURRENT pri stored in inflight for view-inflight bookkeeping
+		// because that's what the promotion path incremented.
+		effPri := j.pri
+		if v, ok := p.inflight.Load(j.inflightKey); ok {
+			effPri = int(v.(*inflightVal).pri.Load())
+		}
 		if j.kind == KindGif {
 			p.gifFFInflight.Add(-1)
-			if j.pri == PriVisible {
+			if effPri == PriVisible {
 				p.gifFFViewInflight.Add(-1)
 			}
 		} else {
@@ -498,7 +557,55 @@ func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) {
 		}
 	}
 	key := fmt.Sprintf("ff|%d|w%d|f%d|%s", kind, bucket, frames, path)
-	if _, busy := p.inflight.LoadOrStore(key, true); busy {
+	gen := p.generation.Add(1)
+	val := &inflightVal{}
+	val.pri.Store(int32(pri))
+	val.generation.Store(gen)
+	if existing, loaded := p.inflight.LoadOrStore(key, val); loaded {
+		// Dedup: a job for this key is already inflight. If the new
+		// request is at the same or lower priority (PriAhead while
+		// existing is PriVisible), we have nothing to add. If it's a
+		// PROMOTION (PriVisible while existing is PriAhead), bump the
+		// generation, swap pri, and re-enqueue at the higher priority
+		// so the new job can overtake the strict-drain backlog. The
+		// stale low-pri queue entry will get dropped at pop time
+		// because its generation no longer matches inflight's.
+		ev := existing.(*inflightVal)
+		oldPri := int(ev.pri.Load())
+		if pri >= oldPri {
+			return
+		}
+		oldGen := ev.generation.Load()
+		ev.pri.Store(int32(pri))
+		ev.generation.Store(gen)
+		// Bookkeeping: the original low-pri push counted KindGif as
+		// PriAhead (no view-inflight bump). The promoted high-pri
+		// run will decrement view-inflight on completion, so we need
+		// to balance that with a +1 here.
+		if kind == KindGif && pri == PriVisible && oldPri != PriVisible {
+			p.gifFFViewInflight.Add(1)
+		}
+		j := ffJob{path: path, kind: kind, bucket: bucket, frames: frames, pri: pri, generation: gen, inflightKey: key}
+		select {
+		case p.ffQ[ffQueueIdx(kind, pri)] <- j:
+			logger.Event("ff_promoted",
+				logger.F("kind", int(kind)),
+				logger.F("path", path),
+				logger.F("from_pri", oldPri),
+				logger.F("to_pri", pri),
+			)
+		default:
+			// New high-pri queue is full; revert generation so the
+			// stale low-pri job (which carries oldGen) is still
+			// recognised as live and runs to completion. Pri stays
+			// at the new high value so the worker's bookkeeping for
+			// view-inflight matches what we incremented above.
+			ev.generation.Store(oldGen)
+			ev.pri.Store(int32(oldPri))
+			if kind == KindGif && pri == PriVisible && oldPri != PriVisible {
+				p.gifFFViewInflight.Add(-1)
+			}
+		}
 		return
 	}
 	p.inflightCount.Add(1)
@@ -511,7 +618,7 @@ func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) {
 		p.thumbFFInflight.Add(1)
 	}
 
-	j := ffJob{path: path, kind: kind, bucket: bucket, frames: frames, pri: pri, inflightKey: key}
+	j := ffJob{path: path, kind: kind, bucket: bucket, frames: frames, pri: pri, generation: gen, inflightKey: key}
 	select {
 	case p.ffQ[ffQueueIdx(kind, pri)] <- j:
 	default:
@@ -579,7 +686,34 @@ func (p *Pool) KittyTile(path string, bucket int, cellCols, cellRows uint32, pri
 
 func (p *Pool) scheduleTileEncode(srcPath, thumbPath string, key tileKey, pri int) {
 	jkey := fmt.Sprintf("etile|%dx%d|%s", key.cellCols, key.cellRows, thumbPath)
-	if _, busy := p.inflight.LoadOrStore(jkey, true); busy {
+	gen := p.generation.Add(1)
+	val := &inflightVal{}
+	val.pri.Store(int32(pri))
+	val.generation.Store(gen)
+	if existing, loaded := p.inflight.LoadOrStore(jkey, val); loaded {
+		ev := existing.(*inflightVal)
+		oldPri := int(ev.pri.Load())
+		if pri >= oldPri {
+			return
+		}
+		oldGen := ev.generation.Load()
+		ev.pri.Store(int32(pri))
+		ev.generation.Store(gen)
+		j := encJob{
+			isAnim:      false,
+			srcPath:     srcPath,
+			fsPath:      thumbPath,
+			tileK:       key,
+			pri:         pri,
+			generation:  gen,
+			inflightKey: jkey,
+		}
+		select {
+		case p.encQ[encQueueIdx(false, pri)] <- j:
+		default:
+			ev.generation.Store(oldGen)
+			ev.pri.Store(int32(oldPri))
+		}
 		return
 	}
 	p.inflightCount.Add(1)
@@ -590,6 +724,8 @@ func (p *Pool) scheduleTileEncode(srcPath, thumbPath string, key tileKey, pri in
 		srcPath:     srcPath,
 		fsPath:      thumbPath,
 		tileK:       key,
+		pri:         pri,
+		generation:  gen,
 		inflightKey: jkey,
 	}
 	select {
@@ -640,7 +776,40 @@ func (p *Pool) KittyAnim(path string, bucket, frames int, cellCols, cellRows uin
 
 func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey, pri int) {
 	jkey := fmt.Sprintf("eanim|%dx%d|%s", key.cellCols, key.cellRows, gifPath)
-	if _, busy := p.inflight.LoadOrStore(jkey, true); busy {
+	gen := p.generation.Add(1)
+	val := &inflightVal{}
+	val.pri.Store(int32(pri))
+	val.generation.Store(gen)
+	if existing, loaded := p.inflight.LoadOrStore(jkey, val); loaded {
+		ev := existing.(*inflightVal)
+		oldPri := int(ev.pri.Load())
+		if pri >= oldPri {
+			return
+		}
+		oldGen := ev.generation.Load()
+		ev.pri.Store(int32(pri))
+		ev.generation.Store(gen)
+		if pri == PriVisible && oldPri != PriVisible {
+			p.animEncViewInflight.Add(1)
+		}
+		j := encJob{
+			isAnim:      true,
+			srcPath:     srcPath,
+			fsPath:      gifPath,
+			animK:       key,
+			pri:         pri,
+			generation:  gen,
+			inflightKey: jkey,
+		}
+		select {
+		case p.encQ[encQueueIdx(true, pri)] <- j:
+		default:
+			ev.generation.Store(oldGen)
+			ev.pri.Store(int32(oldPri))
+			if pri == PriVisible && oldPri != PriVisible {
+				p.animEncViewInflight.Add(-1)
+			}
+		}
 		return
 	}
 	p.inflightCount.Add(1)
@@ -655,6 +824,7 @@ func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey, pri int)
 		fsPath:      gifPath,
 		animK:       key,
 		pri:         pri,
+		generation:  gen,
 		inflightKey: jkey,
 	}
 	select {
@@ -708,11 +878,18 @@ func (p *Pool) encodeWorker() {
 }
 
 func (p *Pool) runEncode(j encJob) {
+	if !p.isLiveJob(j.inflightKey, j.generation) {
+		return
+	}
 	defer p.inflightCount.Add(-1)
 	defer func() {
+		effPri := j.pri
+		if v, ok := p.inflight.Load(j.inflightKey); ok {
+			effPri = int(v.(*inflightVal).pri.Load())
+		}
 		if j.isAnim {
 			p.animEncInflight.Add(-1)
-			if j.pri == PriVisible {
+			if effPri == PriVisible {
 				p.animEncViewInflight.Add(-1)
 			}
 		} else {
