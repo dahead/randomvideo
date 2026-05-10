@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
@@ -346,11 +347,18 @@ func (a *App) loadCachedFiles() {
 // search term. Cancels any running scan first.
 func (a *App) startScan(termText string) {
 	a.cancelScan()
+	a.cancelBackgroundCache()
 	a.files = a.files[:0]
 	a.cursor = 0
 	a.listOffset = 0
 	a.loading = true
 	a.errorMessage = ""
+	a.totalVideos = 0
+	if a.pool != nil {
+		// Per-source LED counters are bound to the previous scan's
+		// directory; a fresh scan needs a clean slate.
+		a.pool.ResetSrcCounters()
+	}
 
 	results, done, cancel := scan.Start(a.rootPath, termText, a.cfg)
 	a.scanResults = results
@@ -374,6 +382,15 @@ func (a *App) cancelScan() {
 	}
 }
 
+// cancelBackgroundCache stops the directory-wide cache pre-warm
+// goroutine if it's still running. Idempotent.
+func (a *App) cancelBackgroundCache() {
+	if a.bgCacheCancel != nil {
+		a.bgCacheCancel()
+		a.bgCacheCancel = nil
+	}
+}
+
 // handleScanResult absorbs one scan.Result. The grid is intentionally NOT
 // invalidated per-result — the visible cell layout is stable while files
 // stream in at the end of the slice; handleScanComplete flips the version
@@ -387,19 +404,97 @@ func (a *App) handleScanResult(r scan.Result) {
 }
 
 // handleScanComplete finalizes a scan: persist to cache and stop the spinner.
+// Also computes a.totalVideos (drives the GIF LED's "all done" check) and
+// kicks off the directory-wide cache pre-warm so the LEDs eventually flip
+// green for the whole folder, not just the visible window.
 func (a *App) handleScanComplete() {
 	a.loading = false
 	a.persistCache()
 	a.applySort()
 	a.invalidateGrid()
+
+	a.totalVideos = 0
+	for _, f := range a.files {
+		if a.isVideo(f.Path) {
+			a.totalVideos++
+		}
+	}
+
 	dur := time.Duration(0)
 	if !a.scanStartedAt.IsZero() {
 		dur = time.Since(a.scanStartedAt)
 	}
 	logger.Event("scan_done",
 		logger.F("count", len(a.files)),
+		logger.F("video_count", a.totalVideos),
 		logger.F("duration_ms", dur.Milliseconds()),
 	)
+
+	a.startBackgroundCache()
+}
+
+// startBackgroundCache spawns a goroutine that schedules the entire
+// directory's worth of fast (sub-bucket) thumbnails first, then GIF
+// previews for every video. Both go to the look-ahead priority lane
+// so the visible-window scheduler in renderGridHD always wins; the
+// background scheduler just ensures the LEDs eventually light up
+// fully green for the whole directory.
+//
+// Throttled with a small sleep between requests so the priority queue
+// doesn't drop everything past its cap.
+func (a *App) startBackgroundCache() {
+	a.cancelBackgroundCache()
+	if a.pool == nil || len(a.files) == 0 {
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	a.bgCacheCancel = cancel
+	files := append([]Item(nil), a.files...) // snapshot
+	subW := a.cfg.FirstPreviewW
+	gifEnabled := a.cfg.GifEnabled
+	cellCols := uint32(40)
+	cellRows := uint32(6)
+
+	logger.Event("bgcache_start",
+		logger.F("files", len(files)),
+		logger.F("videos", a.totalVideos),
+		logger.F("first_preview_w", subW),
+		logger.F("gif_enabled", gifEnabled),
+	)
+
+	go func() {
+		// Phase 1: a fast still for every file in the directory.
+		for _, f := range files {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
+			a.pool.Request(f.Path, genqueue.KindThumb, subW, genqueue.PriAhead)
+			_ = a.pool.KittyTile(f.Path, subW, cellCols, cellRows, genqueue.PriAhead)
+			time.Sleep(5 * time.Millisecond)
+		}
+		// Phase 2: a gif preview for every video, if enabled.
+		if !gifEnabled {
+			logger.Event("bgcache_done", logger.F("phase", "thumbs_only"))
+			return
+		}
+		for _, f := range files {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
+			if !a.isVideo(f.Path) {
+				continue
+			}
+			a.pool.Request(f.Path, genqueue.KindGif, subW, genqueue.PriAhead)
+			_ = a.pool.KittyAnim(f.Path, subW, cellCols, cellRows, genqueue.PriAhead)
+			time.Sleep(20 * time.Millisecond)
+		}
+		logger.Event("bgcache_done", logger.F("phase", "thumbs_and_gifs"))
+	}()
 }
 
 // persistCache writes the current file list back to disk. Thumbnail paths

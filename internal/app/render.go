@@ -527,9 +527,26 @@ func (a *App) renderGridHD(b *strings.Builder) {
 		rows = a.gridRows
 	}
 
-	cursorRow := a.cursor / a.gridCols
 	totalRows := (len(a.files) + a.gridCols - 1) / a.gridCols
-	startRow := scrollStart(cursorRow, totalRows, rows)
+
+	// Page-aligned scroll: startRow snaps to the top of whichever page
+	// contains the cursor. Inside a page the cursor moves freely
+	// without scrolling — cursor-up/down only changes startRow when it
+	// would leave the page (handled by handleGridNav). Effect: no
+	// per-cell shifting, no row-by-row flicker, just clean page flips.
+	pageRows := rows
+	if pageRows < 1 {
+		pageRows = 1
+	}
+	cursorRow := a.cursor / a.gridCols
+	pageIdx := cursorRow / pageRows
+	startRow := pageIdx * pageRows
+	if startRow+pageRows > totalRows {
+		startRow = totalRows - pageRows
+		if startRow < 0 {
+			startRow = 0
+		}
+	}
 
 	bucket := config.PickThumbBucket((cellW - 1) * a.cellPxW)
 	a.gridDiag(uint32(cellW-1), uint32(imgRows), bucket, startRow, rows)

@@ -107,6 +107,17 @@ type Pool struct {
 	ffmpegFailed    atomic.Int64
 	encodeFailed    atomic.Int64
 
+	// Per-source completion sets. The thumb LED needs to answer "do
+	// we have at least one cached thumbnail for every source file in
+	// the current directory?" — that's a different question than
+	// "how many ffmpeg jobs finished". Maps store source paths
+	// already covered; the matching atomic counters give an O(1)
+	// readout for the LEDs.
+	thumbSrcSeen   sync.Map // source path → struct{}
+	gifSrcSeen     sync.Map
+	thumbSrcCount  atomic.Int64
+	gifSrcCount    atomic.Int64
+
 	// Last job snapshot — what a worker started most recently. Read by
 	// the renderer once per frame for the "creating thumbnail/gif/…"
 	// activity strip.
@@ -168,6 +179,23 @@ func (p *Pool) ThumbWorkInflight() int32 {
 // flight" count: ffmpeg-gif + anim-encode. Drives the LED.
 func (p *Pool) GifWorkInflight() int32 {
 	return p.gifFFInflight.Load() + p.animEncInflight.Load()
+}
+
+// ThumbSrcDone / GifSrcDone return the number of unique source paths
+// that have at least one cached thumbnail / gif. The LED in the top-
+// right turns green only when these reach the directory totals
+// reported by the app.
+func (p *Pool) ThumbSrcDone() int64 { return p.thumbSrcCount.Load() }
+func (p *Pool) GifSrcDone() int64   { return p.gifSrcCount.Load() }
+
+// ResetSrcCounters clears the per-source completion sets, e.g. when
+// the user starts a new scan. Counters drop to zero so the LED logic
+// re-evaluates against the new directory totals.
+func (p *Pool) ResetSrcCounters() {
+	p.thumbSrcSeen.Range(func(k, _ any) bool { p.thumbSrcSeen.Delete(k); return true })
+	p.gifSrcSeen.Range(func(k, _ any) bool { p.gifSrcSeen.Delete(k); return true })
+	p.thumbSrcCount.Store(0)
+	p.gifSrcCount.Store(0)
 }
 
 // LastJob returns a copy of the most recent worker job description.
@@ -375,8 +403,16 @@ func (p *Pool) runFF(j ffJob) {
 	}
 	if j.kind == KindGif {
 		p.gifFFDone.Add(1)
+		// First time we cache anything for this video → bump the
+		// per-source counter that drives the gif LED.
+		if _, loaded := p.gifSrcSeen.LoadOrStore(j.path, struct{}{}); !loaded {
+			p.gifSrcCount.Add(1)
+		}
 	} else {
 		p.thumbFFDone.Add(1)
+		if _, loaded := p.thumbSrcSeen.LoadOrStore(j.path, struct{}{}); !loaded {
+			p.thumbSrcCount.Add(1)
+		}
 	}
 	if p.onFFReady != nil {
 		p.onFFReady()

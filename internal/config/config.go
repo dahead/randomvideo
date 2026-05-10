@@ -226,6 +226,27 @@ func Load() AppConfig {
 		logger.Logf("config: parse error: %v — using defaults", err)
 		return defaultConfig()
 	}
+
+	// Forward-migration: a config file written by an older build is
+	// missing newly-introduced fields. JSON unmarshal silently leaves
+	// them at the zero value, which for `bool` means GifEnabled=false
+	// even though the user never opted out. Re-decode into a raw map
+	// to detect "key absent" vs "key explicitly set", and fall back to
+	// the documented default for the absent ones.
+	var raw map[string]json.RawMessage
+	_ = json.Unmarshal(data, &raw)
+	if _, ok := raw["gif_enabled"]; !ok {
+		cfg.GifEnabled = DefaultGifEnabled
+	}
+	if _, ok := raw["first_preview_w"]; !ok {
+		cfg.FirstPreviewW = DefaultFirstPreviewW
+	}
+	if _, ok := raw["thumb_cache_gb"]; !ok {
+		cfg.ThumbCacheGB = DefaultThumbCacheGB
+	}
+	if _, ok := raw["gif_cache_gb"]; !ok {
+		cfg.GifCacheGB = DefaultGifCacheGB
+	}
 	if len(cfg.VideoExtensions) == 0 {
 		cfg.VideoExtensions = DefaultVideoExtensions
 	}
@@ -250,6 +271,12 @@ func Load() AppConfig {
 		cfg.GifCacheGB = DefaultGifCacheGB
 	}
 	SetMaxLastDirsLimit(cfg.MaxLastDirs)
+
+	// Re-persist so the on-disk file gains any newly-added fields
+	// next time it's read. Idempotent — a config file already at the
+	// current schema is rewritten byte-identical.
+	Save(cfg)
+
 	logger.Event("config_loaded",
 		logger.F("path", ConfigPath()),
 		logger.F("max_cpu_percent", cfg.MaxCPUPercent),

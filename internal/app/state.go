@@ -96,6 +96,14 @@ type App struct {
 	scanCancel    context.CancelFunc
 	scanStartedAt time.Time
 
+	// totalVideos is computed from a.files in handleScanComplete, used
+	// by the GIF LED to know "all done" thresholds without re-walking.
+	totalVideos int
+
+	// bgCacheCancel stops the background "schedule everything in this
+	// directory" goroutine when the user starts a new scan or quits.
+	bgCacheCancel context.CancelFunc
+
 	// Sticky info: most recent terminal protocol detection result string,
 	// shown in HD preview mode. Empty until first attempt.
 	hdProtocol string

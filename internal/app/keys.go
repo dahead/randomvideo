@@ -452,54 +452,119 @@ func (a *App) handleListNav(e term.KeyEvent) bool {
 	return false
 }
 
+// handleGridNav implements true paged navigation: the cursor only
+// moves inside the visible page. Reaching the page boundary (down
+// past the last row, up past the first row, right past the last cell,
+// left past the first cell) flips the page and re-positions the cursor
+// at the appropriate corner of the new page. PgUp/PgDn always page-
+// flip; Home/End jump to first / last page.
+//
+// The win is two-fold: (1) the kitty image set only changes on a
+// page flip, never on intra-page cursor moves, so there's no
+// re-emission flicker while navigating; (2) the renderer's
+// scroll-by-row centering work disappears.
 func (a *App) handleGridNav(e term.KeyEvent) bool {
+	if len(a.files) == 0 {
+		return false
+	}
+	page := a.gridPageStep() // cells per page
+	if page <= 0 {
+		page = a.gridCols
+	}
+	pageStart := (a.cursor / page) * page
+	pageEnd := pageStart + page
+	if pageEnd > len(a.files) {
+		pageEnd = len(a.files)
+	}
+
 	switch e.Key {
 	case "up":
-		if a.cursor >= a.gridCols {
+		if a.cursor-a.gridCols >= pageStart {
+			// Stay within page: just move up one row.
 			a.cursor -= a.gridCols
+		} else if pageStart > 0 {
+			// Page-flip backward; land at the last row of the prev
+			// page in the same column when possible.
+			col := a.cursor % a.gridCols
+			prevStart := pageStart - page
+			if prevStart < 0 {
+				prevStart = 0
+			}
+			lastRowStart := pageStart - a.gridCols
+			if lastRowStart < prevStart {
+				lastRowStart = prevStart
+			}
+			a.cursor = lastRowStart + col
+			if a.cursor >= pageStart {
+				a.cursor = pageStart - 1
+			}
 		}
 	case "down":
-		if a.cursor+a.gridCols < len(a.files) {
+		if a.cursor+a.gridCols < pageEnd {
 			a.cursor += a.gridCols
+		} else if pageEnd < len(a.files) {
+			// Page-flip forward; same column on the first row of the
+			// next page (clamped to file count).
+			col := a.cursor % a.gridCols
+			next := pageEnd + col
+			if next >= len(a.files) {
+				next = len(a.files) - 1
+			}
+			a.cursor = next
 		}
 	case "left":
-		if a.cursor > 0 {
+		if a.cursor > pageStart {
 			a.cursor--
+		} else if pageStart > 0 {
+			a.cursor = pageStart - 1
 		}
 	case "right":
-		if a.cursor < len(a.files)-1 {
+		if a.cursor+1 < pageEnd {
 			a.cursor++
+		} else if pageEnd < len(a.files) {
+			a.cursor = pageEnd
 		}
 	case "pgup":
-		page := a.gridPageStep()
-		a.cursor -= page
-		if a.cursor < 0 {
-			a.cursor = 0
+		if pageStart > 0 {
+			next := pageStart - page
+			if next < 0 {
+				next = 0
+			}
+			a.cursor = next
 		}
 	case "pgdn":
-		page := a.gridPageStep()
-		a.cursor += page
-		if a.cursor >= len(a.files) {
-			a.cursor = len(a.files) - 1
+		if pageEnd < len(a.files) {
+			a.cursor = pageEnd
 		}
 	case "home":
 		a.cursor = 0
 	case "end":
-		a.cursor = len(a.files) - 1
+		// Jump to the start of the last page so the cursor lands
+		// somewhere predictable (top-left of the final page).
+		last := len(a.files) - 1
+		a.cursor = (last / page) * page
 	}
 	return false
 }
 
-// gridPageStep returns how many list-indices a single PgUp/PgDn jumps
-// in the grid. Equivalent to one screenful of cells based on the current
-// zoom and column count; falls back to a sensible minimum so a tiny
-// terminal still scrolls.
+// gridPageStep returns how many list-indices fit on one visible page.
+// Cell height is computed the same way renderGridHD does (cellRowH =
+// availableRows / gridRows) so cursor-page math and visible-window math
+// agree.
 func (a *App) gridPageStep() int {
-	rowH := a.gridZoom + 2 // image rows + label + gap
-	if rowH < 3 {
-		rowH = 3
+	availableRows := a.rows - 3 - 5 // matches reservedBottomRows in render.go
+	if availableRows < 3 {
+		availableRows = 3
 	}
-	rows := (a.rows - 4) / rowH
+	gridRows := a.gridRows
+	if gridRows < 1 {
+		gridRows = 1
+	}
+	cellRowH := availableRows / gridRows
+	if cellRowH < 3 {
+		cellRowH = 3
+	}
+	rows := availableRows / cellRowH
 	if rows < 1 {
 		rows = 1
 	}
