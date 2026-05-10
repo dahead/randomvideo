@@ -86,9 +86,10 @@ type App struct {
 	errorMessage string
 	loading      bool
 
-	scanResults <-chan scan.Result
-	scanDone    <-chan struct{}
-	scanCancel  context.CancelFunc
+	scanResults   <-chan scan.Result
+	scanDone      <-chan struct{}
+	scanCancel    context.CancelFunc
+	scanStartedAt time.Time
 
 	// Sticky info: most recent terminal protocol detection result string,
 	// shown in HD preview mode. Empty until first attempt.

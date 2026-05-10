@@ -11,23 +11,46 @@ import (
 	"randomvideo/internal/term"
 )
 
-// ANSI styling helpers used across the renderer. Kept inline to avoid an
-// extra abstraction layer; lipgloss is dropped to stay zero-dep beyond the
-// raw terminal byte stream.
+// ANSI styling helpers used across the renderer. The palette follows the
+// Cyberpunk 2077 NCPD/Netrunner aesthetic: yellow as the primary accent,
+// cyan for secondary/dim accents, magenta-pink for danger/errors. Kept
+// inline to avoid an extra abstraction layer; lipgloss is intentionally
+// dropped to stay zero-dep beyond the raw terminal byte stream.
 const (
-	styleBold   = "\x1b[1m"
-	styleDim    = "\x1b[2m"
-	styleItalic = "\x1b[3m"
-	styleReset  = term.Reset
+	styleBold  = "\x1b[1m"
+	styleDim   = "\x1b[2m"
+	styleReset = term.Reset
+
+	// Cyberpunk palette (xterm-256 indices).
+	colYellow  = "\x1b[38;5;226m" // primary accent — borders, brackets, highlights
+	colCyan    = "\x1b[38;5;51m"  // secondary accent — sections, status footer
+	colMagenta = "\x1b[38;5;201m" // danger — errors, permanent-delete confirms
+	colDim     = "\x1b[38;5;245m" // muted text — hints, paths, helper labels
 )
 
-func accent(s string) string  { return "\x1b[38;5;170m" + s + styleReset }
-func accentB(s string) string { return styleBold + "\x1b[38;5;170m" + s + styleReset }
+// Style helpers. accent/accentB use yellow (primary); the *2 family uses
+// cyan; danger uses magenta. dimStyle and bold remain neutral.
+func accent(s string) string  { return colYellow + s + styleReset }
+func accentB(s string) string { return styleBold + colYellow + s + styleReset }
+func cyanS(s string) string   { return colCyan + s + styleReset }
+func cyanB(s string) string   { return styleBold + colCyan + s + styleReset }
 func errStyle(s string) string {
-	return "\x1b[38;5;196m" + s + styleReset
+	return colMagenta + s + styleReset
 }
-func dimStyle(s string) string { return styleDim + s + styleReset }
+func dimStyle(s string) string { return styleDim + colDim + s + styleReset }
 func bold(s string) string     { return styleBold + s + styleReset }
+
+// hk renders a Cyberpunk-style hotkey label, e.g. hk("ENTR") → yellow
+// brackets around bold yellow text. Used in every footer hint line.
+func hk(label string) string {
+	return colYellow + "[" + styleReset + accentB(label) + colYellow + "]" + styleReset
+}
+
+// section renders a "::name" sectional prefix in cyan, used inside cards
+// and the backdrop for that NCPD HUD feel.
+func section(name string) string {
+	return colCyan + "::" + name + styleReset
+}
 
 // render builds the current frame and writes it to the terminal in one shot.
 func (a *App) render() {
@@ -61,7 +84,27 @@ func (a *App) render() {
 		a.renderHDPreview(&b)
 	}
 
+	a.writeStatusFooter(&b)
+
 	a.t.WriteString(b.String())
+}
+
+// writeStatusFooter paints the bottom-most line of the screen with the
+// CP2077-style identity strip: "カタカナ // RANDOMVIDEO // [STATE]".
+// The state token reflects the current activity (READY / SCAN / ERR).
+func (a *App) writeStatusFooter(b *strings.Builder) {
+	state := "READY"
+	stateCol := colCyan
+	if a.errorMessage != "" {
+		state = "ERR"
+		stateCol = colMagenta
+	} else if a.loading {
+		state = "SCAN"
+		stateCol = colYellow
+	}
+	left := dimStyle("カタカナ") + dimStyle(" // ") + cyanS("RANDOMVIDEO") + dimStyle(" // ") +
+		colYellow + "[" + styleReset + stateCol + state + styleReset + colYellow + "]" + styleReset
+	a.writeLineAt(b, a.rows, left)
 }
 
 // writeLineAt positions the cursor at (row, 1) and writes a single line,
@@ -74,35 +117,35 @@ func (a *App) writeLineAt(b *strings.Builder, row int, s string) {
 func (a *App) renderSearch(b *strings.Builder) {
 	a.renderBackdrop(b)
 
-	hint := dimStyle("Enter") + " search   " +
-		dimStyle("/") + " dir   " +
-		dimStyle("F7") + " history   " +
-		dimStyle("?") + " help   " +
-		dimStyle("Esc") + " quit"
+	hint := hk("ENTR") + dimStyle(" search   ") +
+		hk("/") + dimStyle(" dir   ") +
+		hk("F7") + dimStyle(" history   ") +
+		hk("?") + dimStyle(" help   ") +
+		hk("ESC") + dimStyle(" quit")
 
 	inner := a.cardInnerWidth()
 	input := renderInputLine(a.searchInput, a.searchCursorPos, inner-1)
 	lines := []string{
-		dimStyle("Filter (empty = show all)"),
+		section("filter") + dimStyle("  empty = show all"),
 		input,
 	}
 	if a.errorMessage != "" {
 		lines = append(lines, errStyle(summarizeError(a.errorMessage)))
 	}
-	a.drawCenteredCard(b, "Filter", lines, hint, inner)
+	a.drawCenteredCard(b, "FILTER", lines, hint, inner)
 }
 
 func (a *App) renderList(b *strings.Builder) {
-	header := fmt.Sprintf("%s  %s  sort:%s",
-		bold("List"),
+	header := fmt.Sprintf("%s  %s  %s%s",
+		accentB("LIST"),
 		fmt.Sprintf("[%d/%d]", a.cursor+1, max(len(a.files), 0)),
-		accent(sortLabel(a.sortMode)),
+		section("sort"), dimStyle(" ")+cyanS(sortLabel(a.sortMode)),
 	)
 	if a.loading {
-		header += "  " + dimStyle(fmt.Sprintf("scanning %s ... %d found", a.rootPath, len(a.files)))
+		header += "  " + scanPulse(len(a.files))
 	}
 	a.writeLineAt(b, 1, header)
-	a.writeLineAt(b, 2, dimStyle(a.rootPath))
+	a.writeLineAt(b, 2, section("source")+" "+dimStyle(a.rootPath))
 
 	visible := a.listVisibleRows()
 	startRow := 4
@@ -113,10 +156,10 @@ func (a *App) renderList(b *strings.Builder) {
 			continue
 		}
 		f := a.files[idx]
-		marker := "  "
+		marker := "    "
 		row := f.Title
 		if idx == a.cursor {
-			marker = accent("> ")
+			marker = accent("[>] ")
 			row = accentB(f.Title)
 		}
 		modStr := ""
@@ -126,28 +169,28 @@ func (a *App) renderList(b *strings.Builder) {
 		a.writeLineAt(b, startRow+i, marker+row+modStr)
 	}
 
-	a.writeLineAt(b, a.rows-1, listFooterHint())
+	a.writeLineAt(b, a.rows-2, listFooterHint())
 	if a.errorMessage != "" {
-		a.writeLineAt(b, a.rows, errStyle(summarizeError(a.errorMessage)))
+		a.writeLineAt(b, a.rows-1, errStyle(summarizeError(a.errorMessage)))
 	}
 }
 
 func listFooterHint() string {
-	return dimStyle("Enter") + ":open  " +
-		dimStyle("R") + ":random  " +
-		dimStyle("S") + ":shuffle  " +
-		dimStyle("O") + ":sort  " +
-		dimStyle("H") + ":HD  " +
-		dimStyle("[/]") + ":zoom  " +
-		dimStyle("Del") + ":trash  " +
-		dimStyle("Tab") + ":grid  " +
-		dimStyle("F5") + ":rescan  " +
-		dimStyle("F6") + ":filemgr  " +
-		dimStyle("F7") + ":history  " +
-		dimStyle("/") + ":dir  " +
-		dimStyle("i") + ":overlay  " +
-		dimStyle("?") + ":help  " +
-		dimStyle("Esc") + ":search"
+	return hk("ENTR") + dimStyle(":open  ") +
+		hk("R") + dimStyle(":random  ") +
+		hk("S") + dimStyle(":shuffle  ") +
+		hk("O") + dimStyle(":sort  ") +
+		hk("H") + dimStyle(":HD  ") +
+		hk("[/]") + dimStyle(":zoom  ") +
+		hk("DEL") + dimStyle(":trash  ") +
+		hk("TAB") + dimStyle(":grid  ") +
+		hk("F5") + dimStyle(":rescan  ") +
+		hk("F6") + dimStyle(":filemgr  ") +
+		hk("F7") + dimStyle(":history  ") +
+		hk("/") + dimStyle(":dir  ") +
+		hk("i") + dimStyle(":overlay  ") +
+		hk("?") + dimStyle(":help  ") +
+		hk("ESC") + dimStyle(":search")
 }
 
 func (a *App) renderGrid(b *strings.Builder) {
@@ -164,7 +207,7 @@ func (a *App) renderGridText(b *strings.Builder) {
 	a.writeGridHeader(b)
 
 	const rowH = 2
-	rows := (a.rows - 4) / rowH
+	rows := (a.rows - 5) / rowH
 	if rows < 1 {
 		rows = 1
 	}
@@ -203,9 +246,9 @@ func (a *App) renderGridText(b *strings.Builder) {
 		a.writeLineAt(b, startY+r*rowH, line.String())
 	}
 
-	a.writeLineAt(b, a.rows-1, listFooterHint())
+	a.writeLineAt(b, a.rows-2, listFooterHint())
 	if a.errorMessage != "" {
-		a.writeLineAt(b, a.rows, errStyle(summarizeError(a.errorMessage)))
+		a.writeLineAt(b, a.rows-1, errStyle(summarizeError(a.errorMessage)))
 	}
 }
 
@@ -224,10 +267,10 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	}
 	cellRowH := imgRows + labelRows + gapRows
 
-	rows := (a.rows - 4) / cellRowH
+	rows := (a.rows - 5) / cellRowH
 	if rows < 1 {
 		rows = 1
-		imgRows = a.rows - 4 - labelRows - gapRows
+		imgRows = a.rows - 5 - labelRows - gapRows
 		if imgRows < 1 {
 			imgRows = 1
 		}
@@ -313,25 +356,44 @@ func (a *App) renderGridHD(b *strings.Builder) {
 		}
 	}
 
-	a.writeLineAt(b, a.rows-1, listFooterHint())
+	a.writeLineAt(b, a.rows-2, listFooterHint())
 	if a.errorMessage != "" {
-		a.writeLineAt(b, a.rows, errStyle(summarizeError(a.errorMessage)))
+		a.writeLineAt(b, a.rows-1, errStyle(summarizeError(a.errorMessage)))
 	}
 }
 
 func (a *App) writeGridHeader(b *strings.Builder) {
-	header := fmt.Sprintf("%s %dx  [%d/%d]  sort:%s",
-		bold("Grid"), a.gridCols, a.cursor+1, max(len(a.files), 0),
-		accent(sortLabel(a.sortMode)),
+	header := fmt.Sprintf("%s %dx  [%d/%d]  %s %s",
+		accentB("GRID"), a.gridCols, a.cursor+1, max(len(a.files), 0),
+		section("sort"), cyanS(sortLabel(a.sortMode)),
 	)
 	if a.inlineHDEnabled() {
 		header += "  " + dimStyle("kitty inline")
 	}
 	if a.loading {
-		header += "  " + dimStyle(fmt.Sprintf("scanning ... %d found", len(a.files)))
+		header += "  " + scanPulse(len(a.files))
 	}
 	a.writeLineAt(b, 1, header)
-	a.writeLineAt(b, 2, dimStyle(a.rootPath))
+	a.writeLineAt(b, 2, section("source")+" "+dimStyle(a.rootPath))
+}
+
+// scanPulse renders the cyberpunk scan-activity strip:
+//
+//	::scan ▒░▒▓░▒░▓ 1247 found
+//
+// Phase advances with the file count so the bar visibly pulses while
+// results stream in; idles when the scan is stalled. Total is unknown
+// during a scan so this is a vibe indicator, not a percent bar.
+func scanPulse(count int) string {
+	const width = 12
+	glyphs := []rune{'░', '▒', '▓', '█', '▓', '▒'}
+	phase := count % len(glyphs)
+	var bar strings.Builder
+	bar.Grow(width)
+	for i := 0; i < width; i++ {
+		bar.WriteRune(glyphs[(i+phase)%len(glyphs)])
+	}
+	return section("scan") + " " + accent(bar.String()) + dimStyle(fmt.Sprintf(" %d found", count))
 }
 
 // scheduleVisibleAndAhead asks the generator pool to produce thumbnails for
@@ -395,21 +457,21 @@ func (a *App) renderHistory(b *strings.Builder) {
 		a.renderBackdrop(b)
 	}
 
-	hint := dimStyle("Enter") + " open   " +
-		dimStyle("Up/Down") + " navigate   " +
-		dimStyle("/") + " new path   " +
-		dimStyle("Esc") + " back"
+	hint := hk("ENTR") + dimStyle(" open   ") +
+		hk("UP") + dimStyle("/") + hk("DN") + dimStyle(" navigate   ") +
+		hk("/") + dimStyle(" new path   ") +
+		hk("ESC") + dimStyle(" back")
 
 	inner := a.cardInnerWidth()
 	lines := make([]string, 0, len(a.historyDirs)+2)
 	if len(a.historyDirs) == 0 {
-		lines = append(lines, dimStyle("No directories yet."))
+		lines = append(lines, section("history")+dimStyle("  no directories yet"))
 	} else {
-		lines = append(lines, dimStyle("Pick a directory:"))
+		lines = append(lines, section("pick")+dimStyle("  recent directory"))
 		for i, dir := range a.historyDirs {
-			row := "  " + shorten(dir, inner-3)
+			row := "    " + shorten(dir, inner-5)
 			if i == a.historyCursor {
-				row = accent("> ") + accentB(shorten(dir, inner-3))
+				row = accent("[>] ") + accentB(shorten(dir, inner-5))
 			}
 			lines = append(lines, row)
 		}
@@ -417,7 +479,7 @@ func (a *App) renderHistory(b *strings.Builder) {
 	if a.errorMessage != "" {
 		lines = append(lines, errStyle(summarizeError(a.errorMessage)))
 	}
-	a.drawCenteredCard(b, "Recent directories", lines, hint, inner)
+	a.drawCenteredCard(b, "RECENT DIRECTORIES", lines, hint, inner)
 }
 
 func (a *App) renderDirInput(b *strings.Builder) {
@@ -430,22 +492,22 @@ func (a *App) renderDirInput(b *strings.Builder) {
 		a.renderBackdrop(b)
 	}
 
-	hint := dimStyle("Enter") + " confirm   " + dimStyle("Esc") + " cancel"
+	hint := hk("ENTR") + dimStyle(" confirm   ") + hk("ESC") + dimStyle(" cancel")
 
 	inner := a.cardInnerWidth()
 	input := renderInputLine(a.dirInputValue, a.dirInputCursor, inner-1)
 	lines := []string{
-		dimStyle("Path (absolute or relative)"),
+		section("path") + dimStyle("  absolute or relative"),
 		input,
 	}
-	a.drawCenteredCard(b, "Open directory", lines, hint, inner)
+	a.drawCenteredCard(b, "OPEN DIRECTORY", lines, hint, inner)
 }
 
 // renderBackdrop paints a minimal background (title + current root path) so
 // modal popups don't sit on a fully empty screen when no list/grid mode is
 // underneath.
 func (a *App) renderBackdrop(b *strings.Builder) {
-	a.writeLineAt(b, 1, bold("randomvideo")+"  "+dimStyle(a.rootPath))
+	a.writeLineAt(b, 1, accentB("RANDOMVIDEO")+"  "+dimStyle(a.rootPath))
 }
 
 // cardInnerWidth picks a content width for centered popups: roughly two
@@ -496,6 +558,9 @@ func renderInputLine(value string, cursorPos, maxW int) string {
 	relCursor := cursorPos - start
 
 	var out strings.Builder
+	// Glitch-style prefix prompt.
+	prompt := colYellow + ">> " + styleReset
+	out.WriteString(prompt)
 	for i, ch := range visible {
 		if i == relCursor {
 			out.WriteString("\x1b[7m")
@@ -506,20 +571,23 @@ func renderInputLine(value string, cursorPos, maxW int) string {
 		}
 	}
 	if relCursor >= len(visible) {
+		// Blinking-style cursor block; the actual blink depends on the
+		// terminal's reverse-video rendering, but it stays clearly visible.
 		out.WriteString("\x1b[7m \x1b[27m")
 	}
 
 	cur := term.VisibleWidth(out.String())
-	if cur < maxW {
-		out.WriteString(strings.Repeat(" ", maxW-cur))
+	if cur < maxW+3 { // +3 for ">> " prompt
+		out.WriteString(strings.Repeat(" ", maxW+3-cur))
 	}
 	return out.String()
 }
 
 // drawCenteredCard renders a bordered popup centered on the screen with a
-// title bar, body lines, and a hint footer. innerW is the content width
-// (excluding the two border columns); callers should size lines to that
-// width when they need exact padding.
+// title bar, body lines, and a hint footer. Uses Cyberpunk-style double
+// box drawing in yellow. innerW is the content width (excluding the two
+// border columns); callers should size lines to that width when they need
+// exact padding.
 func (a *App) drawCenteredCard(b *strings.Builder, title string, lines []string, hint string, innerW int) {
 	if innerW < 8 {
 		innerW = 8
@@ -537,15 +605,15 @@ func (a *App) drawCenteredCard(b *strings.Builder, title string, lines []string,
 		startX = 1
 	}
 
-	border := strings.Repeat("─", innerW)
-	sep := accent("├") + accent(border) + accent("┤")
-	bar := accent("│")
+	border := strings.Repeat("═", innerW)
+	sep := accent("╠") + accent(border) + accent("╣")
+	bar := accent("║")
 
 	b.WriteString(term.MoveTo(startY, startX))
-	b.WriteString(accent("┌") + accent(border) + accent("┐"))
+	b.WriteString(accent("╔") + accent(border) + accent("╗"))
 
 	b.WriteString(term.MoveTo(startY+1, startX))
-	b.WriteString(bar + term.PadRight(" "+bold(title), innerW) + bar)
+	b.WriteString(bar + term.PadRight(" "+accentB(title), innerW) + bar)
 
 	b.WriteString(term.MoveTo(startY+2, startX))
 	b.WriteString(sep)
@@ -562,16 +630,16 @@ func (a *App) drawCenteredCard(b *strings.Builder, title string, lines []string,
 	b.WriteString(bar + term.PadRight(" "+hint, innerW) + bar)
 
 	b.WriteString(term.MoveTo(startY+5+bodyRows, startX))
-	b.WriteString(accent("└") + accent(border) + accent("┘"))
+	b.WriteString(accent("╚") + accent(border) + accent("╝"))
 }
 
 func (a *App) renderHelp(b *strings.Builder) {
-	a.writeLineAt(b, 1, bold("Keyboard shortcuts"))
+	a.writeLineAt(b, 1, accentB("KEYBOARD SHORTCUTS"))
 	rows := shortcutTable()
 	for i, r := range rows {
-		a.writeLineAt(b, 3+i, fmt.Sprintf("  %s  %s", accentB(padKey(r[0], 14)), r[1]))
+		a.writeLineAt(b, 3+i, fmt.Sprintf("  %s  %s", hk(r[0]), dimStyle(r[1])))
 	}
-	a.writeLineAt(b, a.rows-1, dimStyle("Press any key to close."))
+	a.writeLineAt(b, a.rows-2, dimStyle("press any key to close"))
 }
 
 func (a *App) renderOverlay(b *strings.Builder) {
@@ -585,7 +653,7 @@ func (a *App) renderOverlay(b *strings.Builder) {
 	rows := shortcutTable()
 	cardW := 0
 	for _, r := range rows {
-		w := len(r[0]) + 2 + len(r[1]) + 4
+		w := len(r[0]) + 4 + len(r[1]) + 4
 		if w > cardW {
 			cardW = w
 		}
@@ -604,36 +672,36 @@ func (a *App) renderOverlay(b *strings.Builder) {
 		startX = 1
 	}
 
-	border := accent(strings.Repeat("─", cardW-2))
+	border := accent(strings.Repeat("═", cardW-2))
 	b.WriteString(term.MoveTo(startY, startX))
-	b.WriteString(accent("┌") + border + accent("┐"))
+	b.WriteString(accent("╔") + border + accent("╗"))
 	b.WriteString(term.MoveTo(startY+1, startX))
-	b.WriteString(accent("│") + " " + bold("Shortcuts") + strings.Repeat(" ", cardW-3-len("Shortcuts")) + accent("│"))
+	b.WriteString(accent("║") + " " + accentB("SHORTCUTS") + strings.Repeat(" ", cardW-3-len("SHORTCUTS")) + accent("║"))
 	for i, r := range rows {
 		b.WriteString(term.MoveTo(startY+2+i, startX))
-		line := fmt.Sprintf(" %s %s", accentB(padKey(r[0], 13)), r[1])
+		line := fmt.Sprintf(" %s  %s", hk(r[0]), dimStyle(r[1]))
 		line = term.PadRight(line, cardW-2)
-		b.WriteString(accent("│") + line + accent("│"))
+		b.WriteString(accent("║") + line + accent("║"))
 	}
 	b.WriteString(term.MoveTo(startY+cardH-2, startX))
-	b.WriteString(accent("│") + term.PadRight(" "+dimStyle("any key to close"), cardW-2) + accent("│"))
+	b.WriteString(accent("║") + term.PadRight(" "+dimStyle("any key to close"), cardW-2) + accent("║"))
 	b.WriteString(term.MoveTo(startY+cardH-1, startX))
-	b.WriteString(accent("└") + border + accent("┘"))
+	b.WriteString(accent("╚") + border + accent("╝"))
 }
 
 func (a *App) renderConfirmDelete(b *strings.Builder) {
 	if a.deletePermanent {
-		a.writeLineAt(b, 2, errStyle(bold("Permanently delete this file?")))
+		a.writeLineAt(b, 2, errStyle(bold("[!! PERMANENT DELETE !!] confirm?")))
 	} else {
-		a.writeLineAt(b, 2, bold("Move this file to trash?"))
+		a.writeLineAt(b, 2, accentB("MOVE TO TRASH?"))
 	}
-	a.writeLineAt(b, 4, "  "+a.deleteTarget)
+	a.writeLineAt(b, 4, "  "+dimStyle(a.deleteTarget))
 	if a.deletePermanent {
-		a.writeLineAt(b, 6, errStyle("This cannot be undone."))
+		a.writeLineAt(b, 6, errStyle("this cannot be undone"))
 	}
 	a.writeLineAt(b, 8,
-		accentB("Y")+"/"+accentB("Enter")+": confirm   "+
-			accentB("N")+"/"+accentB("Esc")+": cancel",
+		hk("Y")+dimStyle("/")+hk("ENTR")+dimStyle(" confirm   ")+
+			hk("N")+dimStyle("/")+hk("ESC")+dimStyle(" cancel"),
 	)
 }
 
@@ -643,7 +711,7 @@ func (a *App) renderHDPreview(b *strings.Builder) {
 	if a.hdProtocol == hd.ProtoKitty.String() {
 		b.WriteString(hd.KittyDeleteAll())
 	}
-	title := bold("HD preview") + dimStyle("  ["+a.hdProtocol+"]")
+	title := accentB("HD PREVIEW") + "  " + section("proto") + " " + cyanS(a.hdProtocol)
 	a.writeLineAt(b, 1, title)
 	if a.cursor >= 0 && a.cursor < len(a.files) {
 		a.writeLineAt(b, 2, dimStyle(fmt.Sprintf("[%d/%d] ", a.cursor+1, len(a.files)))+a.files[a.cursor].Title)
@@ -651,27 +719,27 @@ func (a *App) renderHDPreview(b *strings.Builder) {
 
 	if a.hdError != "" {
 		a.writeLineAt(b, 4, errStyle(a.hdError))
-		a.writeLineAt(b, 6, dimStyle("Open this directory in kitty, ghostty, wezterm, foot,"))
-		a.writeLineAt(b, 7, dimStyle("Konsole 25.04+, or any terminal with sixel support."))
-		a.writeLineAt(b, a.rows-1, dimStyle("Esc/H/Enter")+": close")
+		a.writeLineAt(b, 6, dimStyle("open this directory in kitty, ghostty, wezterm, foot,"))
+		a.writeLineAt(b, 7, dimStyle("Konsole 25.04+, or any terminal with sixel support"))
+		a.writeLineAt(b, a.rows-2, hk("ESC")+dimStyle("/")+hk("H")+dimStyle("/")+hk("ENTR")+dimStyle(" close"))
 		return
 	}
 
 	img, err := a.hdImage()
 	if err != nil {
 		a.writeLineAt(b, 4, errStyle("preview failed: "+err.Error()))
-		a.writeLineAt(b, a.rows-1, dimStyle("Esc/H/Enter")+": close   "+dimStyle("Left/Right")+": prev/next")
+		a.writeLineAt(b, a.rows-2, hk("ESC")+dimStyle(" close   ")+hk("LFT")+dimStyle("/")+hk("RGT")+dimStyle(" prev/next"))
 		return
 	}
 	if img == nil {
 		a.writeLineAt(b, 4, dimStyle("preparing preview ..."))
-		a.writeLineAt(b, a.rows-1, dimStyle("Esc/H/Enter")+": close   "+dimStyle("Left/Right")+": prev/next")
+		a.writeLineAt(b, a.rows-2, hk("ESC")+dimStyle(" close   ")+hk("LFT")+dimStyle("/")+hk("RGT")+dimStyle(" prev/next"))
 		return
 	}
 
-	// Reserve top 3 rows for status, bottom 1 row for hint.
+	// Reserve top 3 rows for status, bottom 2 rows for hint + status footer.
 	imgTopRow := 4
-	imgRows := uint32(a.rows - imgTopRow - 1)
+	imgRows := uint32(a.rows - imgTopRow - 2)
 	imgCols := uint32(a.cols)
 
 	// Move to image position and emit image escape sequence.
@@ -680,9 +748,9 @@ func (a *App) renderHDPreview(b *strings.Builder) {
 		a.writeLineAt(b, 4, errStyle("emit failed: "+err.Error()))
 	}
 
-	a.writeLineAt(b, a.rows-1,
-		dimStyle("Esc/H/Enter")+": close   "+
-			dimStyle("Left/Right")+": prev/next",
+	a.writeLineAt(b, a.rows-2,
+		hk("ESC")+dimStyle("/")+hk("H")+dimStyle("/")+hk("ENTR")+dimStyle(" close   ")+
+			hk("LFT")+dimStyle("/")+hk("RGT")+dimStyle(" prev/next"),
 	)
 }
 
@@ -702,23 +770,24 @@ func padKey(s string, n int) string {
 
 func shortcutTable() [][2]string {
 	return [][2]string{
-		{"Enter", "Open selected file"},
+		{"ENTR", "Open selected file"},
 		{"R", "Open a random file"},
 		{"S", "Shuffle file list"},
 		{"O", "Cycle sort: name/modified asc/desc"},
 		{"H", "HD preview of selection"},
-		{"Tab", "Toggle list / grid view"},
+		{"TAB", "Toggle list / grid view"},
 		{"-/=", "Decrease / increase grid columns"},
 		{"[/]", "Zoom out / in (cell row height)"},
-		{"Del", "Move selected file to trash (with confirm)"},
-		{"Shift+Del", "Permanently delete file (with confirm)"},
+		{"DEL", "Move selected file to trash (with confirm)"},
+		{"S+DEL", "Permanently delete file (with confirm)"},
 		{"F5", "Rescan directory"},
 		{"F6", "Open file manager at selection"},
 		{"F7", "Show directory history"},
 		{"/", "Open a different directory"},
 		{"i", "Toggle this overlay"},
 		{"?", "Full help screen"},
-		{"Esc", "Back to search / close mode"},
-		{"Ctrl+C", "Quit"},
+		{"ESC", "Back to search / close mode"},
+		{"^C", "Quit"},
 	}
 }
+

@@ -218,9 +218,14 @@ func (a *App) startScan(termText string) {
 	a.scanResults = results
 	a.scanDone = done
 	a.scanCancel = cancel
+	a.scanStartedAt = time.Now()
 
 	config.AddLastDir(a.rootPath)
-	logger.Logf("scan start: root=%s term=%q", a.rootPath, termText)
+	logger.Event("scan_start",
+		logger.F("root", a.rootPath),
+		logger.F("filter", termText),
+		logger.F("max_cpu_percent", a.cfg.MaxCPUPercent),
+	)
 }
 
 // cancelScan stops any running scan goroutine, if one is active.
@@ -249,7 +254,14 @@ func (a *App) handleScanComplete() {
 	a.persistCache()
 	a.applySort()
 	a.invalidateGrid()
-	logger.Logf("scan done: %d items", len(a.files))
+	dur := time.Duration(0)
+	if !a.scanStartedAt.IsZero() {
+		dur = time.Since(a.scanStartedAt)
+	}
+	logger.Event("scan_done",
+		logger.F("count", len(a.files)),
+		logger.F("duration_ms", dur.Milliseconds()),
+	)
 }
 
 // persistCache writes the current file list back to disk. Thumbnail paths

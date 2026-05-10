@@ -14,7 +14,6 @@ const (
 	ThumbsDirName         = "thumbs"
 	ConfigFilename        = "config.json"
 	LastDirConfigFilename = "last_dirs.json"
-	LogFilename           = "rv.log"
 
 	DefaultMaxCPUPercent = 50
 	MaxLastDirs          = 10
@@ -114,7 +113,16 @@ func CacheDir() string {
 
 func ConfigPath() string   { return filepath.Join(CacheDir(), ConfigFilename) }
 func LastDirsPath() string { return filepath.Join(CacheDir(), LastDirConfigFilename) }
-func LogPath() string      { return filepath.Join(CacheDir(), LogFilename) }
+
+// LogPath returns the NDJSON log destination. Default is /tmp/randomvideo.log
+// (Arch convention: /var/log requires root; /tmp is the right scratch
+// location for an unprivileged user app). Override via env RV_LOG.
+func LogPath() string {
+	if p := os.Getenv("RV_LOG"); p != "" {
+		return p
+	}
+	return "/tmp/randomvideo.log"
+}
 func ThumbsDir() string {
 	dir := filepath.Join(CacheDir(), ThumbsDirName)
 	_ = os.MkdirAll(dir, 0755)

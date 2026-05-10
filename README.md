@@ -6,8 +6,12 @@ previews and animated GIF thumbnails on supporting terminals.
 ## Installation
 
 ```bash
-go build -o rv .
+./scripts/deploy.sh                       # → ~/.local/bin/rv
+DEST=/usr/local/bin sudo ./scripts/deploy.sh   # system-wide
 ```
+
+`scripts/build-linux.sh` produces a stripped Linux/amd64 binary in
+`dist/linux-amd64/rv`; `scripts/deploy.sh` builds and installs it.
 
 `ffmpeg` and `ffprobe` must be on PATH for thumbnail and GIF generation.
 

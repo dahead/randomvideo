@@ -20,6 +20,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"randomvideo/internal/cache"
 	"randomvideo/internal/config"
@@ -55,12 +56,22 @@ type Pool struct {
 	onFFReady  func()
 	onEncReady func()
 
+	// inflightCount is the number of worker goroutines currently spawned
+	// (queued or running). Exposed through Inflight() so the headless
+	// runner can poll for "cache phase drained".
+	inflightCount atomic.Int64
+
 	tileMu  sync.Mutex
 	tileLRU *lruCache
 
 	animMu  sync.Mutex
 	animLRU *lruCache
 }
+
+// Inflight returns the number of jobs currently queued or executing.
+// Useful for headless / benchmark callers that want to wait until the
+// cache phase has drained.
+func (p *Pool) Inflight() int64 { return p.inflightCount.Load() }
 
 // New starts a pool. The ffmpeg worker count is runtime.NumCPU() ×
 // cfg.MaxCPUPercent / 100, clamped to [1, ffmpegMaxWorkers]; the encode
@@ -110,7 +121,9 @@ func (p *Pool) Request(path string, kind Kind, bucket int) {
 	if _, busy := p.inflight.LoadOrStore(key, true); busy {
 		return
 	}
+	p.inflightCount.Add(1)
 	go func() {
+		defer p.inflightCount.Add(-1)
 		defer p.inflight.Delete(key)
 		p.ffmpegSem <- struct{}{}
 		defer func() { <-p.ffmpegSem }()
@@ -178,7 +191,9 @@ func (p *Pool) scheduleTileEncode(thumbPath string, key tileKey) {
 	if _, busy := p.inflight.LoadOrStore(jkey, true); busy {
 		return
 	}
+	p.inflightCount.Add(1)
 	go func() {
+		defer p.inflightCount.Add(-1)
 		defer p.inflight.Delete(jkey)
 		p.encodeSem <- struct{}{}
 		defer func() { <-p.encodeSem }()
@@ -233,7 +248,9 @@ func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey) {
 	if _, busy := p.inflight.LoadOrStore(jkey, true); busy {
 		return
 	}
+	p.inflightCount.Add(1)
 	go func() {
+		defer p.inflightCount.Add(-1)
 		defer p.inflight.Delete(jkey)
 		p.encodeSem <- struct{}{}
 		defer func() { <-p.encodeSem }()
