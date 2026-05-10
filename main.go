@@ -13,22 +13,69 @@ import (
 	"randomvideo/internal/logger"
 )
 
+const usageBanner = `rv — randomvideo: terminal video / image browser with kitty inline previews.
+
+Usage:
+  rv [flags] <path>
+
+Flags:
+  --config <path>      use <path> instead of ~/.rv_cache/config.json
+  --clear-history      delete the last-directory history and exit
+  --headless           run without TUI: scan and exit (for self-tests)
+  --selftest           full pipeline self-test (scan + cache + kitty encode)
+  --replay --script <f>  run TUI loop in replay mode (virtual TTY,
+                       scriptable keystrokes from <f>)
+  --filter <text>      headless: filter substring applied during scan
+  --wait-cache         headless: also schedule encoder pool until it drains
+  --visible <n>        headless: leading-N files to pre-cache when --wait-cache
+  --sample <n>         selftest: number of files to schedule + verify
+  --timeout <dur>      headless / selftest / replay: hard timeout (e.g. 5m)
+
+Config:
+  Default location is ~/.rv_cache/config.json. Override with --config.
+  Edit it to change cache caps (thumb_cache_gb, gif_cache_gb), the
+  first-paint thumbnail bucket (first_preview_w), GIF settings
+  (gif_enabled, gif_max_frames), and CPU budget (max_cpu_percent).
+
+Logs:
+  NDJSON to /tmp/randomvideo.log (override via env RV_LOG).
+  Inspect a session with: jq -c . /tmp/randomvideo.log
+`
+
 func main() {
+	flag.Usage = func() { fmt.Fprint(os.Stderr, usageBanner) }
+
 	var (
-		headless   = flag.Bool("headless", false, "run without TUI: scan and exit (for self-tests)")
-		selftest   = flag.Bool("selftest", false, "run full pipeline self-test (scan + cache + kitty encode), reports PASS/FAIL")
-		replay     = flag.Bool("replay", false, "run TUI loop in replay mode: virtual TTY, scriptable keystrokes (--script <path>)")
-		scriptFile = flag.String("script", "", "replay: path to script file (key/text/wait/quit commands)")
-		filterFlag = flag.String("filter", "", "headless: filter substring applied during scan")
-		waitCache  = flag.Bool("wait-cache", false, "headless: also schedule encoder pool and wait until it drains")
-		hlTimeout  = flag.Duration("timeout", 5*time.Minute, "headless / selftest / replay: hard timeout")
-		hlVisible  = flag.Int("visible", 80, "headless: how many leading files to pre-cache when --wait-cache is set")
-		stSample   = flag.Int("sample", 10, "selftest: how many files to schedule + verify")
+		configPath    = flag.String("config", "", "use <path> instead of the default ~/.rv_cache/config.json")
+		clearHistory  = flag.Bool("clear-history", false, "delete the last-directory history (~/.rv_cache/last_dirs.json) and exit")
+		headless      = flag.Bool("headless", false, "run without TUI: scan and exit (for self-tests)")
+		selftest      = flag.Bool("selftest", false, "run full pipeline self-test (scan + cache + kitty encode), reports PASS/FAIL")
+		replay        = flag.Bool("replay", false, "run TUI loop in replay mode: virtual TTY, scriptable keystrokes (--script <path>)")
+		scriptFile    = flag.String("script", "", "replay: path to script file (key/text/wait/quit commands)")
+		filterFlag    = flag.String("filter", "", "headless: filter substring applied during scan")
+		waitCache     = flag.Bool("wait-cache", false, "headless: also schedule encoder pool and wait until it drains")
+		hlTimeout     = flag.Duration("timeout", 5*time.Minute, "headless / selftest / replay: hard timeout")
+		hlVisible     = flag.Int("visible", 80, "headless: how many leading files to pre-cache when --wait-cache is set")
+		stSample      = flag.Int("sample", 10, "selftest: how many files to schedule + verify")
 	)
 	flag.Parse()
 
+	if *configPath != "" {
+		config.SetConfigPath(*configPath)
+	}
+
 	logger.Init(config.LogPath())
 	defer logger.Close()
+
+	if *clearHistory {
+		if err := config.ClearLastDirs(); err != nil {
+			fmt.Fprintf(os.Stderr, "clear-history: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("history cleared")
+		logger.Event("history_cleared")
+		os.Exit(0)
+	}
 
 	cfg := config.Load()
 
@@ -47,6 +94,7 @@ func main() {
 		logger.F("cpu_count", runtime.NumCPU()),
 		logger.F("max_cpu_percent", cfg.MaxCPUPercent),
 		logger.F("log_path", config.LogPath()),
+		logger.F("config_path", config.ConfigPath()),
 	)
 
 	var rootPath string

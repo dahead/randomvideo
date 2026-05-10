@@ -255,7 +255,7 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 		a.startScan("")
 		return false
 	case "f6":
-		a.openManager()
+		a.toggleGifEnabled()
 		return false
 	case "f7":
 		a.openHistory()
@@ -404,6 +404,16 @@ func (a *App) gridIncrRows() {
 	a.gridRows++
 	a.invalidateGrid()
 	logger.Event("grid_dim", logger.F("dim", "rows"), logger.F("delta", +1), logger.F("grid_rows", a.gridRows))
+}
+
+// toggleGifEnabled flips cfg.GifEnabled in-memory (not persisted unless
+// the user does so via config) and forces a layout reset so the grid
+// re-paints with or without anim layer.
+func (a *App) toggleGifEnabled() {
+	a.cfg.GifEnabled = !a.cfg.GifEnabled
+	a.emittedLayout = ""
+	a.emittedCells = nil
+	logger.Event("gif_enabled_toggled", logger.F("enabled", a.cfg.GifEnabled))
 }
 
 func (a *App) handleListNav(e term.KeyEvent) bool {

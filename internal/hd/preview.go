@@ -105,11 +105,18 @@ func Render(out io.Writer, img image.Image, p Protocol, cellCols, cellRows uint3
 	return ErrUnsupported
 }
 
-// KittyDeleteAll returns the escape sequence that removes all kitty images
-// from the screen. Sixel/iTerm don't need an equivalent: sixel pixels are
-// cleared by `\x1b[2J`, iTerm2 inline images scroll like text.
+// KittyDeleteAll returns the escape sequence that removes all kitty
+// images AND frees their image storage. The d=A modifier (capital A)
+// is critical — without it kitty only deletes visible placements but
+// keeps image data resident, so a subsequent re-display can still
+// resurrect them. With d=A the slate is truly wiped, which is what
+// the overlay code path needs so the modal card isn't covered by
+// stale thumbnails.
+//
+// Sixel/iTerm don't need an equivalent: sixel pixels are cleared by
+// \x1b[2J, iTerm2 inline images scroll like text.
 func KittyDeleteAll() string {
-	return "\x1b_Ga=d\x1b\\"
+	return "\x1b_Ga=d,d=A\x1b\\"
 }
 
 // EncodeKitty renders img as a kitty graphics escape string sized to fit

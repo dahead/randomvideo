@@ -19,12 +19,12 @@ const (
 	MaxLastDirs          = 10
 	DefaultGridZoom      = 6
 
-	// GIF preview frame count. Per-file size limits are gone — disk
-	// cache caps below (DefaultThumbCacheGB / DefaultGifCacheGB) bound
-	// total disk usage instead. Cleaner than fighting palette + LZW
-	// in ffmpeg, and lets the renderer ship higher-quality anims
-	// during idle without artificial limits.
+	// First-paint preview width: small = fast.
+	DefaultFirstPreviewW = 240
+
+	// GIF preview frame count.
 	DefaultGifMaxFrames = 5
+	DefaultGifEnabled   = true
 
 	// Disk cache caps — total bytes for thumbnail / gif files in
 	// ~/.rv_cache/thumbs. When a cap is exceeded after a write, the
@@ -33,6 +33,15 @@ const (
 	DefaultThumbCacheGB = 2
 	DefaultGifCacheGB   = 5
 )
+
+// configPathOverride is the optional --config <path> flag. Empty means
+// "use the default ~/.rv_cache/config.json". Set once at startup by
+// main(); ConfigPath() respects it.
+var configPathOverride string
+
+// SetConfigPath records the user-supplied --config path so subsequent
+// Load()/Save() round-trips hit the right file.
+func SetConfigPath(p string) { configPathOverride = p }
 
 // GridZoomSteps lists the discrete cell-row heights selectable via the
 // zoom shortcut. Values double as kitty cell-row counts and as a coarse
@@ -91,9 +100,33 @@ type AppConfig struct {
 	MaxCPUPercent   int      `json:"max_cpu_percent"`
 	GridZoom        int      `json:"grid_zoom"`
 	MaxLastDirs     int      `json:"max_last_dirs"`
-	GifMaxFrames    int      `json:"gif_max_frames"`
-	ThumbCacheGB    int      `json:"thumb_cache_gb"`
-	GifCacheGB      int      `json:"gif_cache_gb"`
+
+	// FirstPreviewW is the width (px) of the fast first-paint
+	// thumbnail bucket. Smaller = faster first paint, less sharp.
+	// 240 is a good default; 360 trades a bit of speed for
+	// visibility on big terminals.
+	FirstPreviewW int `json:"first_preview_w"`
+
+	// Final preview quality is intentionally NOT a config knob — the
+	// renderer derives the optimal bucket from the cell pixel size on
+	// every paint, so it scales with terminal + zoom automatically.
+
+	// GifEnabled toggles GIF preview generation entirely. When false,
+	// scheduleVisibleAndAhead skips KindGif and never probes
+	// KittyAnim — saves ffmpeg cycles + disk on a slow box. Can also
+	// be flipped at runtime with F6.
+	GifEnabled bool `json:"gif_enabled"`
+
+	// GifMaxFrames controls how many frames the gif preview contains.
+	// More = smoother animation, larger file, longer encode.
+	GifMaxFrames int `json:"gif_max_frames"`
+
+	// Disk caches: total bytes for thumbnail / gif files in
+	// ~/.rv_cache/thumbs. When a cap is exceeded after a write, the
+	// oldest files (mtime) are evicted by cache.EnforceLimits. Set
+	// to 0 to disable eviction for that kind.
+	ThumbCacheGB int `json:"thumb_cache_gb"`
+	GifCacheGB   int `json:"gif_cache_gb"`
 }
 
 func (c AppConfig) AllExtensions() map[string]bool {
@@ -128,7 +161,12 @@ func CacheDir() string {
 	return dir
 }
 
-func ConfigPath() string   { return filepath.Join(CacheDir(), ConfigFilename) }
+func ConfigPath() string {
+	if configPathOverride != "" {
+		return configPathOverride
+	}
+	return filepath.Join(CacheDir(), ConfigFilename)
+}
 func LastDirsPath() string { return filepath.Join(CacheDir(), LastDirConfigFilename) }
 
 // LogPath returns the NDJSON log destination. Default is /tmp/randomvideo.log
@@ -153,6 +191,8 @@ func defaultConfig() AppConfig {
 		MaxCPUPercent:   DefaultMaxCPUPercent,
 		GridZoom:        DefaultGridZoom,
 		MaxLastDirs:     MaxLastDirs,
+		FirstPreviewW:   DefaultFirstPreviewW,
+		GifEnabled:      DefaultGifEnabled,
 		GifMaxFrames:    DefaultGifMaxFrames,
 		ThumbCacheGB:    DefaultThumbCacheGB,
 		GifCacheGB:      DefaultGifCacheGB,
@@ -197,6 +237,9 @@ func Load() AppConfig {
 	}
 	cfg.GridZoom = ClampGridZoom(cfg.GridZoom)
 	cfg.MaxLastDirs = ClampMaxLastDirs(cfg.MaxLastDirs)
+	if cfg.FirstPreviewW <= 0 {
+		cfg.FirstPreviewW = DefaultFirstPreviewW
+	}
 	if cfg.GifMaxFrames <= 0 {
 		cfg.GifMaxFrames = DefaultGifMaxFrames
 	}
@@ -208,9 +251,12 @@ func Load() AppConfig {
 	}
 	SetMaxLastDirsLimit(cfg.MaxLastDirs)
 	logger.Event("config_loaded",
+		logger.F("path", ConfigPath()),
 		logger.F("max_cpu_percent", cfg.MaxCPUPercent),
 		logger.F("grid_zoom", cfg.GridZoom),
 		logger.F("max_last_dirs", cfg.MaxLastDirs),
+		logger.F("first_preview_w", cfg.FirstPreviewW),
+		logger.F("gif_enabled", cfg.GifEnabled),
 		logger.F("gif_max_frames", cfg.GifMaxFrames),
 		logger.F("thumb_cache_gb", cfg.ThumbCacheGB),
 		logger.F("gif_cache_gb", cfg.GifCacheGB),

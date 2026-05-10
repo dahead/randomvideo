@@ -54,11 +54,6 @@ const (
 	qTileSub = 1 // small bucket still (fast first paint)
 	qTileOpt = 2 // optimal bucket still (display-quality)
 	qAnim    = 3 // optimal bucket animation (gif preview)
-
-	// subBucket is the universal "fast first paint" bucket — picked
-	// small enough that ffmpeg + encode round-trip per cell is cheap
-	// even on cold disk. Always scheduled at PriVisible.
-	subBucket = 240
 )
 
 // Style helpers. accent/accentB use yellow (primary); the *2 family uses
@@ -612,7 +607,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 				cc, cr := uint32(cellW-1), uint32(imgRows)
 				best := qNone
 				bestSeq := ""
-				if a.isVideo(f.Path) {
+				if a.cfg.GifEnabled && a.isVideo(f.Path) {
 					if seq := a.pool.KittyAnim(f.Path, bucket, cc, cr, genqueue.PriAhead); seq != "" {
 						best, bestSeq = qAnim, seq
 					}
@@ -623,7 +618,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 					}
 				}
 				if best < qTileSub {
-					if seq := a.pool.KittyTile(f.Path, subBucket, cc, cr, genqueue.PriVisible); seq != "" {
+					if seq := a.pool.KittyTile(f.Path, a.cfg.FirstPreviewW, cc, cr, genqueue.PriVisible); seq != "" {
 						best, bestSeq = qTileSub, seq
 					}
 				}
@@ -729,12 +724,14 @@ func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket, 
 	cc := uint32(cellCols)
 	cr := uint32(cellRows)
 
+	subW := a.cfg.FirstPreviewW
+
 	// Wave 1: sub-bucket for every visible cell, top priority.
 	for i := visStart; i < visEnd; i++ {
-		a.scheduleSub(a.files[i].Path, cc, cr)
+		a.scheduleSub(a.files[i].Path, subW, cc, cr)
 	}
 	// Wave 2: optimal-bucket for visible cells (quality upgrade).
-	if bucket != subBucket {
+	if bucket != subW {
 		for i := visStart; i < visEnd; i++ {
 			a.scheduleOptimal(a.files[i].Path, bucket, cc, cr)
 		}
@@ -749,18 +746,18 @@ func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket, 
 }
 
 // scheduleSub queues the small-bucket still for fast first paint.
-func (a *App) scheduleSub(path string, cc, cr uint32) {
-	a.pool.Request(path, genqueue.KindThumb, subBucket, genqueue.PriVisible)
-	_ = a.pool.KittyTile(path, subBucket, cc, cr, genqueue.PriVisible)
+func (a *App) scheduleSub(path string, subW int, cc, cr uint32) {
+	a.pool.Request(path, genqueue.KindThumb, subW, genqueue.PriVisible)
+	_ = a.pool.KittyTile(path, subW, cc, cr, genqueue.PriVisible)
 }
 
-// scheduleOptimal queues the display-quality still and the gif preview
-// at lower priority. Workers only get to these once the visible-range
-// sub-bucket wave has drained.
+// scheduleOptimal queues the display-quality still and (if gifs are
+// enabled) the gif preview at lower priority. Workers only get to
+// these once the visible-range sub-bucket wave has drained.
 func (a *App) scheduleOptimal(path string, bucket int, cc, cr uint32) {
 	a.pool.Request(path, genqueue.KindThumb, bucket, genqueue.PriAhead)
 	_ = a.pool.KittyTile(path, bucket, cc, cr, genqueue.PriAhead)
-	if a.isVideo(path) {
+	if a.cfg.GifEnabled && a.isVideo(path) {
 		a.pool.Request(path, genqueue.KindGif, bucket, genqueue.PriAhead)
 		_ = a.pool.KittyAnim(path, bucket, cc, cr, genqueue.PriAhead)
 	}
@@ -1111,7 +1108,7 @@ func shortcutTable() [][2]string {
 		{"F3", "Open a different directory"},
 		{"F4", "Re-enter the filter prompt"},
 		{"F5", "Rescan directory"},
-		{"F6", "Open file manager at selection"},
+		{"F6", "Toggle GIF generation on / off"},
 		{"F7", "Show directory history"},
 		{"F8", "HD preview of selection"},
 		{"F9", "Open a random file"},

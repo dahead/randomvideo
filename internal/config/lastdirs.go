@@ -45,6 +45,17 @@ func SaveLastDirs(dirs []string) {
 	_ = os.WriteFile(LastDirsPath(), data, 0644)
 }
 
+// ClearLastDirs deletes the on-disk last-directory history. Called by
+// the --clear-history CLI flag. Returns nil if the file is already
+// missing — that's not an error from the user's point of view.
+func ClearLastDirs() error {
+	err := os.Remove(LastDirsPath())
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // AddLastDir prepends dir (made absolute) to the recent-directories list,
 // drops any existing duplicate entry, and trims the list to MaxLastDirs.
 func AddLastDir(dir string) {
