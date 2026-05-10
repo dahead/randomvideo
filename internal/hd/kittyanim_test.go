@@ -34,11 +34,16 @@ func TestEncodeKittyAnim(t *testing.T) {
 	if !strings.Contains(enc, "a=f,") {
 		t.Errorf("missing additional-frame marker (a=f) in %q", truncate(enc))
 	}
-	// The start command must use s=0 (loop forever). s>0 is a finite
-	// loop count and freezes the animation after N plays — see C38 in
-	// BUGS.md for the live regression that motivated this assertion.
-	if !strings.Contains(enc, "a=a,i=4242,s=0") {
-		t.Errorf("missing infinite-loop animation-start (a=a,i=...,s=0) in %q", truncate(enc))
+	// The start command must encode "loop forever": kitty's a=a
+	// states are s=1=stopped, s=2=one cycle, s=3=loop. c=0 makes the
+	// loop-count explicit. s=0 was an earlier misreading of the docs
+	// (see C38 / C41 in BUGS.md) and froze the animation in ghostty
+	// at the first frame.
+	if !strings.Contains(enc, "a=a,i=4242,c=0,s=3") {
+		t.Errorf("missing loop-forever animation-start (a=a,i=...,c=0,s=3) in %q", truncate(enc))
+	}
+	if strings.Contains(enc, "v=0") {
+		t.Errorf("v= is not a documented key for a=a; should not appear in %q", truncate(enc))
 	}
 	if !strings.Contains(enc, "i=4242") {
 		t.Errorf("frame chunks missing image id 4242")

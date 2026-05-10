@@ -106,15 +106,18 @@ func EncodeKittyAnim(frames []*image.RGBA, delaysMs []int, id uint32, cellCols, 
 			return "", err
 		}
 	}
-	// Start the animation. For the "a=a" (animate) control command:
-	//   s=N is the loop count, NOT a state — s=0 means "loop forever",
-	//   s>0 means "play exactly N times then stop on the last frame".
-	// We sent s=3 here for a long time, which is why animations
-	// stopped after ~3 loops and the user only saw a brief flash on
-	// resize (re-transmission re-armed the same 3-loop count).
-	// v= is not a documented parameter for a=a and was likely making
-	// some kitty versions ignore the command entirely.
-	fmt.Fprintf(&sb, "\x1b_Ga=a,i=%d,s=0\x1b\\", id)
+	// Start the animation. Per the real kitty graphics protocol the
+	// "s" parameter on a=a is a STATE, not a loop count:
+	//   s=1 stopped
+	//   s=2 play one cycle
+	//   s=3 play forever (loop)
+	// "c=0" makes the infinite-loop intent explicit — kitty defaults
+	// c to 0 when s=3 anyway, but ghostty's interpretation has been
+	// finicky enough that being explicit matters. The bogus "v=0" we
+	// used to send earlier is dropped — v is not a documented key for
+	// a=a and was likely what made some terminals silently ignore
+	// the whole command.
+	fmt.Fprintf(&sb, "\x1b_Ga=a,i=%d,c=0,s=3\x1b\\", id)
 	return sb.String(), nil
 }
 
