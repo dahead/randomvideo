@@ -140,9 +140,12 @@ func GenerateGif(filePath string, cfg config.AppConfig, bucketW, frames int) (st
 		fmt.Fprintf(&listBuf, "file 'frame_%03d.png'\n", i)
 		fmt.Fprintf(&listBuf, "duration %.3f\n", frameHold)
 	}
-	// concat demuxer requires the last file to be repeated without a
-	// duration line — otherwise the final frame is dropped.
-	fmt.Fprintf(&listBuf, "file 'frame_%03d.png'\n", frames-1)
+	// Don't duplicate the last entry as a "marker" — that ffmpeg
+	// idiom adds an extra zero-duration frame to the GIF output,
+	// which the client-side animator then cycles through (visible
+	// as a tiny stutter at the loop wrap). The closing duration
+	// directive after the last file is enough to pin the final
+	// frame's hold time.
 	if err := os.WriteFile(listPath, []byte(listBuf.String()), 0644); err != nil {
 		return "", fmt.Errorf("write concat list: %w", err)
 	}
