@@ -92,7 +92,11 @@ func (a *App) exitHDPreview() {
 	a.hdError = ""
 
 	if hdSt.protocol == hd.ProtoKitty {
+		// Full data wipe (d=A) to free the large preview image; the
+		// grid's residency tracking is void afterwards, so the next
+		// grid paint re-transmits its tiles.
 		a.t.WriteString(hd.KittyDeleteAll())
+		a.sentImages = nil
 	}
 }
 

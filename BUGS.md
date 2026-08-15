@@ -65,7 +65,7 @@ refactor. Newest first; `commit` column is the fix.
 
 ## Test infrastructure shipped along the way
 
-- `--selftest <root>` — full pipeline (scan + ffmpeg + encode) without TTY (`56f971d`).
+- `--selftest <root>` — full pipeline (scan + ffmpeg + encode) without TTY (`56f971d`; since removed — its drain-wait had a scheduling race and the anim step never passed on a cold cache).
 - `--headless [--wait-cache]` — scan + optional cache phase, exit (`574e766`).
 - `--replay --script <file>` — real `App.loop` with virtual TTY, scriptable keystrokes (`81920d7`).
 - NDJSON logger with lifecycle + heartbeat + key/render diagnostic events (`574e766`, `56f971d`, `df85267`).

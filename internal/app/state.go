@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -64,6 +66,20 @@ type App struct {
 	mode     mode
 	prevMode mode
 
+	// allFiles is the master, unfiltered result of the last completed
+	// scan of rootPath. files is the current view: allFiles narrowed by
+	// filterText (and possibly re-ordered by sort/shuffle). Filtering is
+	// a pure in-memory operation over allFiles — no disk walk, no
+	// re-generation, so applying or clearing a filter is instant.
+	allFiles   []Item
+	filterText string
+
+	// masterFromScan is true once allFiles reflects a scan completed in
+	// THIS session. A master list loaded from the on-disk cache may be
+	// stale, so the first filter Enter still triggers a real scan;
+	// every later filter change is an instant in-memory view swap.
+	masterFromScan bool
+
 	files      []Item
 	cursor     int
 	listOffset int
@@ -77,6 +93,10 @@ type App struct {
 
 	historyDirs   []string
 	historyCursor int
+
+	// historyConfirmClear is true while the recent-directories popup is
+	// asking "clear ALL? [y/N]" after the user pressed X.
+	historyConfirmClear bool
 
 	// initialPicker is true while the app is showing the very first path
 	// picker (history or dir-input) on startup, before any directory has
@@ -187,22 +207,74 @@ type App struct {
 	// ticking — see App.hasActiveAnimations.
 	animState map[int]*animPlay
 
-	// fallbackEscape stores the most recent kitty escape sequence
-	// emitted for each source path, regardless of (cellCols, cellRows)
-	// or bucket. On a layout change (e.g. terminal resize → different
-	// bucket and cell box) the proper-sized cache misses for every
-	// cell and the regular probes return ""; without a fallback the
-	// cells stay black for one or two encoder cycles. Emitting the
-	// stale escape at the new cursor position keeps content on
-	// screen — the embedded c/r is now wrong so kitty draws it at
-	// the old footprint, but a slightly mis-sized image is much less
-	// jarring than a black cell. The renderer marks these emits with
-	// quality qFallback so any proper-sized escape that arrives
-	// later (qTileSub and up) replaces them in place via the shared
-	// path-derived image id. Reset only when the file set itself
-	// changes (filesVersion bump), since the path → escape mapping
-	// stays valid across layout changes.
-	fallbackEscape map[string]string
+	// sentImages tracks, per source path, which image data the terminal
+	// currently holds resident under that path's kitty id: the quality
+	// level (qTileSub / qTileOpt / qAnim*) and the thumbnail bucket it
+	// was encoded from. Whenever the needed (quality, bucket) is already
+	// resident, the renderer draws the cell with a ~30-byte placement
+	// command instead of re-uploading pixels — that is what makes page
+	// flips, filter changes and modal round-trips instant. seq is a
+	// recency stamp for evicting the oldest resident images once the
+	// terminal holds more than sentImagesCap of them.
+	sentImages map[string]sentImage
+	sentTick   uint64
+
+	// pendingImageFlush requests a real data wipe (kitty d=A) on the
+	// next full-clear render, freeing every resident image in the
+	// terminal. Set when the file set genuinely changes (switchDir),
+	// not on mere placement invalidations like scroll or filter.
+	pendingImageFlush bool
+
+	// geomBucket / geomCC / geomCR mirror the grid geometry the renderer
+	// last used (thumbnail bucket, cell box in terminal cells). Written
+	// by renderGridHD each frame, read by the background anim pre-encode
+	// goroutine so it warms bundles at the geometry actually on screen —
+	// including after a zoom change.
+	geomBucket atomic.Int32
+	geomCC     atomic.Int32
+	geomCR     atomic.Int32
+}
+
+// sentImage describes what data is resident in the terminal for a path.
+type sentImage struct {
+	q      int
+	bucket int
+	seq    uint64
+}
+
+// sentImagesCap bounds how many images the terminal is allowed to keep
+// resident. Each image is a decoded bucket-sized bitmap in the
+// terminal's memory (~100-250 KB); 512 caps that at ~100 MB while
+// covering dozens of grid pages for instant re-placement.
+const sentImagesCap = 512
+
+// noteSent records that the terminal now holds (q, bucket) data for
+// path, and evicts the oldest resident images past sentImagesCap by
+// appending kitty delete-by-id escapes to b.
+func (a *App) noteSent(b *strings.Builder, path string, q, bucket int) {
+	if a.sentImages == nil {
+		a.sentImages = make(map[string]sentImage)
+	}
+	a.sentTick++
+	a.sentImages[path] = sentImage{q: q, bucket: bucket, seq: a.sentTick}
+	if len(a.sentImages) <= sentImagesCap {
+		return
+	}
+	// Evict the oldest ~1/8 in one sweep so the O(n) scan is amortized.
+	type cand struct {
+		path string
+		seq  uint64
+	}
+	var oldest []cand
+	for p, s := range a.sentImages {
+		oldest = append(oldest, cand{p, s.seq})
+	}
+	sort.Slice(oldest, func(i, j int) bool { return oldest[i].seq < oldest[j].seq })
+	evict := len(a.sentImages) - sentImagesCap + sentImagesCap/8
+	for i := 0; i < evict && i < len(oldest); i++ {
+		b.WriteString(hd.KittyDeleteImage(genqueue.KittyIDFor(oldest[i].path)))
+		delete(a.sentImages, oldest[i].path)
+	}
 }
 
 // animPlay tracks one cell's running gif animation: which frame is on
@@ -241,22 +313,6 @@ func (a *App) animationFrameDue(now time.Time) bool {
 		}
 	}
 	return false
-}
-
-// rememberFallback records the last escape sequence emitted for path,
-// so a subsequent layout change (terminal resize → bucket / cell-box
-// change) can re-emit something visible while the proper-sized version
-// is still in the encoder queue. Only the most recent escape is kept
-// per path; size and source quality (tile vs anim frame) are
-// irrelevant — the fallback is purely "anything is better than black."
-func (a *App) rememberFallback(path, escape string) {
-	if path == "" || escape == "" {
-		return
-	}
-	if a.fallbackEscape == nil {
-		a.fallbackEscape = make(map[string]string)
-	}
-	a.fallbackEscape[path] = escape
 }
 
 func nextSortMode(s string) string {

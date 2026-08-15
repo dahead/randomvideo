@@ -12,14 +12,14 @@ import (
 	"randomvideo/internal/osutil"
 )
 
-// applySort reorders a.files based on a.sortMode and clamps cursor.
-func (a *App) applySort() {
-	if len(a.files) <= 1 {
+// sortItems orders items in place according to sortMode.
+func sortItems(items []Item, sortMode string) {
+	if len(items) <= 1 {
 		return
 	}
-	sort.SliceStable(a.files, func(i, j int) bool {
-		x, y := a.files[i], a.files[j]
-		switch a.sortMode {
+	sort.SliceStable(items, func(i, j int) bool {
+		x, y := items[i], items[j]
+		switch sortMode {
 		case sortNameAsc:
 			return strings.ToLower(x.Title) < strings.ToLower(y.Title)
 		case sortNameDesc:
@@ -31,6 +31,61 @@ func (a *App) applySort() {
 		}
 		return false
 	})
+}
+
+// applySort reorders a.files based on a.sortMode and clamps cursor.
+func (a *App) applySort() {
+	if len(a.files) <= 1 {
+		return
+	}
+	sortItems(a.files, a.sortMode)
+	a.clampCursor()
+	a.adjustListOffset()
+	a.invalidateGrid()
+}
+
+// filterItems returns the subset of items whose filename contains text
+// (case-insensitive) — the same match rule the scanner applies to its
+// --filter flag. Empty text returns a copy of everything.
+func filterItems(items []Item, text string) []Item {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	out := make([]Item, 0, len(items))
+	for _, it := range items {
+		if lower == "" || strings.Contains(strings.ToLower(it.Title), lower) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// applyFilter swaps the visible view to allFiles narrowed by text —
+// purely in memory, so it's instant. When the resulting list is
+// identical to what's already on screen (unchanged filter, same sort)
+// nothing is invalidated and the renderer redraws nothing.
+func (a *App) applyFilter(text string) {
+	a.filterText = strings.TrimSpace(text)
+	next := filterItems(a.allFiles, a.filterText)
+	sortItems(next, a.sortMode)
+
+	same := len(next) == len(a.files)
+	if same {
+		for i := range next {
+			if next[i].Path != a.files[i].Path {
+				same = false
+				break
+			}
+		}
+	}
+	logger.Event("filter_applied",
+		logger.F("filter", a.filterText),
+		logger.F("matches", len(next)),
+		logger.F("total", len(a.allFiles)),
+		logger.F("unchanged", same),
+	)
+	if same {
+		return
+	}
+	a.files = next
 	a.clampCursor()
 	a.adjustListOffset()
 	a.invalidateGrid()
@@ -120,6 +175,14 @@ func (a *App) performDelete() {
 			break
 		}
 	}
+	// Keep the master list in sync so the next filter change doesn't
+	// resurrect the deleted file.
+	for i, f := range a.allFiles {
+		if f.Path == path {
+			a.allFiles = append(a.allFiles[:i], a.allFiles[i+1:]...)
+			break
+		}
+	}
 }
 
 // requestDelete moves the UI into the delete confirmation mode for the
@@ -149,6 +212,9 @@ func (a *App) switchDir(dir string) {
 	a.cancelScan()
 	a.rootPath = abs
 	a.files = a.files[:0]
+	a.allFiles = nil
+	a.masterFromScan = false
+	a.filterText = ""
 	a.cursor = 0
 	a.listOffset = 0
 	a.errorMessage = ""
@@ -158,6 +224,9 @@ func (a *App) switchDir(dir string) {
 	a.prevMode = 0
 	a.initialPicker = false
 	a.mode = modeSearch
+	// New directory → the terminal's resident images can never be shown
+	// again; free them on the next full clear.
+	a.pendingImageFlush = true
 	config.AddLastDir(abs)
 	a.loadCachedFiles()
 	logger.Logf("switchDir: %s", abs)

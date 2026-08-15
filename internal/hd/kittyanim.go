@@ -136,15 +136,14 @@ func KittyDeleteImage(id uint32) string {
 	return fmt.Sprintf("\x1b_Ga=d,d=I,i=%d\x1b\\", id)
 }
 
-// writeKittyFrame serialises one RGBA frame. base=true sends the first
-// frame with a=T (display + display geometry); base=false sends an
-// additional animation frame with a=f and the inter-frame delay.
-//
-// Pixel data is RGBA, zlib-compressed (o=z), then base64-encoded and
-// chunked into 4096-byte windows. Continuation chunks omit the keys.
-func writeKittyFrame(out io.Writer, img *image.RGBA, id uint32, base bool, cellCols, cellRows uint32, delayMs int) error {
+// compressRGBA flattens img row-by-row into raw RGBA, zlib-compresses
+// and base64-encodes it — the payload form shared by every kitty
+// transmission (a=T display frames, a=f animation frames, a=t
+// transmit-only tiles). Returns the encoded payload plus pixel width
+// and height.
+func compressRGBA(img *image.RGBA) (encoded string, w, h int, err error) {
 	bounds := img.Bounds()
-	w, h := bounds.Dx(), bounds.Dy()
+	w, h = bounds.Dx(), bounds.Dy()
 
 	raw := make([]byte, 0, w*h*4)
 	for y := 0; y < h; y++ {
@@ -157,13 +156,26 @@ func writeKittyFrame(out io.Writer, img *image.RGBA, id uint32, base bool, cellC
 
 	var compBuf bytes.Buffer
 	zw := zlib.NewWriter(&compBuf)
-	if _, err := zw.Write(raw); err != nil {
+	if _, err = zw.Write(raw); err != nil {
+		return "", 0, 0, err
+	}
+	if err = zw.Close(); err != nil {
+		return "", 0, 0, err
+	}
+	return base64.StdEncoding.EncodeToString(compBuf.Bytes()), w, h, nil
+}
+
+// writeKittyFrame serialises one RGBA frame. base=true sends the first
+// frame with a=T (display + display geometry); base=false sends an
+// additional animation frame with a=f and the inter-frame delay.
+//
+// Pixel data is RGBA, zlib-compressed (o=z), then base64-encoded and
+// chunked into 4096-byte windows. Continuation chunks omit the keys.
+func writeKittyFrame(out io.Writer, img *image.RGBA, id uint32, base bool, cellCols, cellRows uint32, delayMs int) error {
+	encoded, w, h, err := compressRGBA(img)
+	if err != nil {
 		return err
 	}
-	if err := zw.Close(); err != nil {
-		return err
-	}
-	encoded := base64.StdEncoding.EncodeToString(compBuf.Bytes())
 
 	const chunkSize = 4096
 	for i := 0; i < len(encoded); i += chunkSize {

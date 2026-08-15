@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"image"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -144,48 +143,57 @@ func (a *App) indicatorStrip() string {
 		gifCol + "●" + styleReset
 }
 
-// activityLine produces the one-line "what is the pool doing right
-// now" message that sits just above the shortcut hint footer. Returns
-// "" when nothing is happening. All-grey styling so it doesn't fight
-// the yellow accent the LEDs and brackets already use.
+// activityLine produces the pipeline progress strip that sits just
+// above the shortcut hint footer. A done/total counter exists only for
+// a stage the current config actually runs — 240px thumbnails always;
+// display-quality thumbnails only when the zoom bucket differs from
+// the 240px bucket; lo gifs only when gifs are enabled and videos are
+// present; hi gifs additionally require a hi frame count distinct from
+// lo (equal counts collapse the two stages into one on-disk file).
+// A counter is shown only while its stage has outstanding work (red =
+// not started, yellow = in progress) and disappears the moment the
+// stage completes; when no stage has outstanding work the strip is
+// gone entirely — completed pipelines take up no screen space.
 func (a *App) activityLine() string {
 	if a.loading {
 		return dimStyle(fmt.Sprintf("indexing  %s  %d found", a.rootPath, len(a.files)))
 	}
-	if a.pool == nil {
+	if a.pool == nil || len(a.allFiles) == 0 {
 		return ""
 	}
-	st := a.pool.Stats()
-	lj := a.pool.LastJob()
-	totalInflight := st.ThumbFFInflight + st.GifFFInflight + st.TileEncInflight + st.AnimEncInflight
-	if totalInflight == 0 {
-		return ""
+	optBucket := int(a.geomBucket.Load())
+	sub, opt, gifLo, gifHi := a.pool.SrcProgress(optBucket)
+	totalFiles := len(a.allFiles)
+
+	counters := [][2]int{{sub, totalFiles}}
+	// At very small cells the optimal bucket IS the 240px bucket — one
+	// job class, no second counter.
+	if optBucket != a.cfg.FirstPreviewW {
+		counters = append(counters, [2]int{opt, totalFiles})
 	}
-	var counter string
-	switch lj.Kind {
-	case "thumb":
-		counter = fmt.Sprintf("thumb %d/%d", st.ThumbFFDone+1, len(a.files))
-	case "gif":
-		counter = fmt.Sprintf("gif %d/%d", st.GifFFDone+1, len(a.files))
-	case "tile":
-		counter = fmt.Sprintf("encode-tile %d", st.TileEncDone+1)
-	case "anim":
-		counter = fmt.Sprintf("encode-anim %d", st.AnimEncDone+1)
-	default:
-		counter = "working"
+	if a.cfg.GifEnabled && a.totalVideos > 0 {
+		counters = append(counters, [2]int{gifLo, a.totalVideos})
+		if a.cfg.GifHiEnabled && a.cfg.GifMaxFramesHi != a.cfg.GifMaxFrames {
+			counters = append(counters, [2]int{gifHi, a.totalVideos})
+		}
 	}
-	name := lj.Path
-	if name != "" {
-		name = filepath.Base(name)
+
+	var out strings.Builder
+	for _, c := range counters {
+		done, total := c[0], c[1]
+		if done >= total {
+			continue // stage complete → drop its counter
+		}
+		col := colYellow
+		if done == 0 {
+			col = colRed
+		}
+		if out.Len() > 0 {
+			out.WriteString("  ")
+		}
+		out.WriteString(col + fmt.Sprintf("%d/%d", done, total) + styleReset)
 	}
-	max := a.cols - 30
-	if max < 16 {
-		max = 16
-	}
-	if len(name) > max {
-		name = name[:max-1] + "…"
-	}
-	return dimStyle(counter + ":  " + name)
+	return out.String()
 }
 
 // indicatorReservedCols is how much horizontal space the renderer keeps
@@ -263,26 +271,28 @@ func (a *App) render() {
 		a.lastCols != a.cols ||
 		a.lastRows != a.rows ||
 		a.lastFilesV != a.filesVersion
-	filesChanged := a.lastFilesV != a.filesVersion
 	if fullClear {
 		b.WriteString(term.MoveTo(1, 1))
 		b.WriteString(term.ClearScreen)
-		// Kitty images outlive ClearScreen on a real terminal; wipe them
-		// too whenever we do a full reset, to avoid stale tiles bleeding
-		// through on the next layout.
+		// Kitty placements outlive ClearScreen on a real terminal; wipe
+		// them too whenever we do a full reset, to avoid stale tiles
+		// bleeding through on the next layout. The image DATA stays
+		// resident (d=a, not d=A) so the next grid paint re-places it
+		// without re-uploading a single pixel — unless a real flush was
+		// requested (directory switch), where the old images can never
+		// be shown again and the terminal's memory should be freed.
 		if a.inlineHDEnabled() {
-			b.WriteString(hd.KittyDeleteAll())
+			if a.pendingImageFlush {
+				b.WriteString(hd.KittyDeleteAll())
+				a.sentImages = nil
+			} else {
+				b.WriteString(hd.KittyDeletePlacements())
+			}
 		}
+		a.pendingImageFlush = false
 		a.emittedLayout = ""
 		a.emittedCells = nil
 		a.animState = nil
-		// fallbackEscape is invariant across resizes (the path → last
-		// emit mapping is still valid at any cell box) — only blow it
-		// away when the file set itself changes, since stale paths
-		// would just leak memory without ever being hit again.
-		if filesChanged {
-			a.fallbackEscape = nil
-		}
 	}
 	a.lastMode = a.mode
 	a.lastCols = a.cols
@@ -358,11 +368,12 @@ func (a *App) writeLineReserveRight(b *strings.Builder, row int, s string, reser
 }
 
 func (a *App) renderSearch(b *strings.Builder) {
-	// Wipe kitty images first — otherwise the previous grid's
-	// thumbnails sit on top of the modal card. Same trick as the
-	// history / overlay modals.
+	// Hide kitty images first — otherwise the previous grid's
+	// thumbnails sit on top of the modal card. Placements only (d=a):
+	// the pixel data stays resident so leaving the modal re-places the
+	// grid instantly.
 	if a.inlineHDEnabled() {
-		b.WriteString(hd.KittyDeleteAll())
+		b.WriteString(hd.KittyDeletePlacements())
 		a.emittedLayout = ""
 		a.emittedCells = nil
 		a.animState = nil
@@ -518,9 +529,13 @@ func (a *App) gridDiag(cellCols, cellRows uint32, bucket, startRow, rows int) {
 	first := a.files[0].Path
 	thumbPath := cache.ThumbnailPath(first, bucket)
 	_, statErr := os.Stat(thumbPath)
-	tile := ""
+	var tile *genqueue.TileEnc
 	if a.pool != nil {
 		tile = a.pool.KittyTile(first, bucket, cellCols, cellRows, genqueue.PriVisible)
+	}
+	tileLen := 0
+	if tile != nil {
+		tileLen = len(tile.Transmit)
 	}
 	proto, _ := a.detectProtocol()
 
@@ -541,8 +556,8 @@ func (a *App) gridDiag(cellCols, cellRows uint32, bucket, startRow, rows int) {
 		logger.F("first_path", first),
 		logger.F("first_thumb_path", thumbPath),
 		logger.F("first_thumb_exists", statErr == nil),
-		logger.F("first_tile_cached", len(tile) > 0),
-		logger.F("first_tile_len", len(tile)),
+		logger.F("first_tile_cached", tile != nil),
+		logger.F("first_tile_len", tileLen),
 	)
 }
 
@@ -607,6 +622,11 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	}
 
 	bucket := config.PickThumbBucket((cellW - 1) * a.cellPxW)
+	// Publish the live grid geometry for the background anim warm pass,
+	// which encodes bundles at whatever bucket / cell box is on screen.
+	a.geomBucket.Store(int32(bucket))
+	a.geomCC.Store(int32(cellW - 1))
+	a.geomCR.Store(int32(imgRows))
 	a.gridDiag(uint32(cellW-1), uint32(imgRows), bucket, startRow, rows)
 	a.scheduleVisibleAndAhead(startRow, rows, totalRows, bucket, cellW-1, imgRows)
 
@@ -631,8 +651,12 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	layoutKey := fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d|%d",
 		a.filesVersion, startRow, rows, a.gridCols, cellW, imgRows, cellRowH, a.cols, bucket)
 	if a.emittedLayout != layoutKey {
+		// Placements only (d=a): the terminal keeps every transmitted
+		// image resident, so the per-cell loop below re-places already-
+		// uploaded tiles with ~30-byte commands. A page flip or filter
+		// change re-uploads nothing.
 		if a.inlineHDEnabled() && a.emittedLayout != "" {
-			b.WriteString(hd.KittyDeleteAll())
+			b.WriteString(hd.KittyDeletePlacements())
 		}
 		logger.Event("layout_change",
 			logger.F("from", a.emittedLayout),
@@ -752,7 +776,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 						b.WriteString(term.MoveTo(cellY, cellX))
 						b.WriteString(anim.Frames[0])
 						a.emittedCells[idx] = animQ
-						a.rememberFallback(f.Path, anim.Frames[0])
+						a.noteSent(b, f.Path, animQ, bucket)
 						if upgraded && !a.animFirstUpgradeLogged {
 							a.animFirstUpgradeLogged = true
 							logger.Event("anim_first_upgrade",
@@ -766,7 +790,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 						b.WriteString(term.MoveTo(cellY, cellX))
 						b.WriteString(anim.Frames[st.frameIdx])
 						a.emittedCells[idx] = animQ
-						a.rememberFallback(f.Path, anim.Frames[st.frameIdx])
+						a.noteSent(b, f.Path, animQ, bucket)
 						if !a.animFirstSwitchLogged {
 							a.animFirstSwitchLogged = true
 							logger.Event("anim_first_switch",
@@ -785,34 +809,39 @@ func (a *App) renderGridHD(b *strings.Builder) {
 						delete(a.animState, idx)
 					}
 					best := qNone
-					bestSeq := ""
-					if best < qTileOpt {
-						if seq := a.pool.KittyTile(f.Path, bucket, cc, cr, genqueue.PriVisible); seq != "" {
-							best, bestSeq = qTileOpt, seq
-						}
+					var bestEnc *genqueue.TileEnc
+					bestBucket := bucket
+					if enc := a.pool.KittyTile(f.Path, bucket, cc, cr, genqueue.PriVisible); enc != nil {
+						best, bestEnc = qTileOpt, enc
+					} else if enc := a.pool.KittyTile(f.Path, a.cfg.FirstPreviewW, cc, cr, genqueue.PriVisible); enc != nil {
+						best, bestEnc, bestBucket = qTileSub, enc, a.cfg.FirstPreviewW
 					}
-					if best < qTileSub {
-						if seq := a.pool.KittyTile(f.Path, a.cfg.FirstPreviewW, cc, cr, genqueue.PriVisible); seq != "" {
-							best, bestSeq = qTileSub, seq
-						}
-					}
-					if best > current && bestSeq != "" {
+					if best > current && bestEnc != nil {
+						// Transmit the pixels only if the terminal does
+						// not already hold this exact (quality, bucket)
+						// for the path; otherwise a placement command
+						// alone re-shows it — that's the transmit-once
+						// fast path that makes page flips instant.
 						b.WriteString(term.MoveTo(cellY, cellX))
-						b.WriteString(bestSeq)
+						res, resident := a.sentImages[f.Path]
+						if !resident || res.q != best || res.bucket != bestBucket {
+							b.WriteString(bestEnc.Transmit)
+						}
+						b.WriteString(hd.KittyPlace(bestEnc.ID, cc, cr))
+						a.noteSent(b, f.Path, best, bestBucket)
 						a.emittedCells[idx] = best
-						a.rememberFallback(f.Path, bestSeq)
 					} else if current < qFallback {
-						// Still no proper-sized escape for this cell —
-						// emit the path's last-known escape so the user
-						// sees something instead of a black box during
-						// the resize-encode delay. The embedded c/r is
-						// stale so kitty draws at the old footprint;
-						// the next render that finds proper-sized data
-						// (qTileSub or higher) replaces it via shared
-						// path-derived image id.
-						if fb, ok := a.fallbackEscape[f.Path]; ok && fb != "" {
+						// Nothing encoded at the current geometry yet,
+						// but the terminal may still hold this path's
+						// pixels from an earlier bucket or quality
+						// (right after a zoom / resize). Re-placing
+						// that stale data scaled into the new cell box
+						// beats a black cell; the proper-sized encode
+						// that lands later upgrades it in place via
+						// the shared path-derived image id.
+						if _, resident := a.sentImages[f.Path]; resident {
 							b.WriteString(term.MoveTo(cellY, cellX))
-							b.WriteString(fb)
+							b.WriteString(hd.KittyPlace(genqueue.KittyIDFor(f.Path), cc, cr))
 							a.emittedCells[idx] = qFallback
 						}
 					}
@@ -1008,10 +1037,10 @@ func scrollStart(cursorRow, totalRows, visible int) int {
 
 func (a *App) renderHistory(b *strings.Builder) {
 	// Don't re-render the underlying browse view — kitty images would
-	// otherwise be transmitted on top of the modal card. Plain backdrop
-	// + the card is the only thing on screen.
+	// otherwise sit on top of the modal card. Placements only (d=a);
+	// data stays resident for an instant return to the grid.
 	if a.inlineHDEnabled() {
-		b.WriteString(hd.KittyDeleteAll())
+		b.WriteString(hd.KittyDeletePlacements())
 		a.emittedLayout = ""
 		a.emittedCells = nil
 		a.animState = nil
@@ -1020,6 +1049,8 @@ func (a *App) renderHistory(b *strings.Builder) {
 
 	hint := hk("ENTR") + dimStyle(" open   ") +
 		hk("UP") + dimStyle("/") + hk("DN") + dimStyle(" navigate   ") +
+		hk("x") + dimStyle(" remove   ") +
+		hk("X") + dimStyle(" clear   ") +
 		hk("F3") + dimStyle(" new path   ") +
 		hk("ESC") + dimStyle(" back")
 
@@ -1054,6 +1085,10 @@ func (a *App) renderHistory(b *strings.Builder) {
 			lines = append(lines, row)
 		}
 	}
+	if a.historyConfirmClear {
+		lines = append(lines, "")
+		lines = append(lines, errStyle("Clear ALL recent directories? ")+accentB("[y/N]"))
+	}
 	if a.errorMessage != "" {
 		lines = append(lines, errStyle(summarizeError(a.errorMessage)))
 	}
@@ -1061,11 +1096,11 @@ func (a *App) renderHistory(b *strings.Builder) {
 }
 
 func (a *App) renderDirInput(b *strings.Builder) {
-	// Wipe kitty images first — same as renderSearch / renderHistory:
+	// Hide kitty images first — same as renderSearch / renderHistory:
 	// otherwise the previous grid's thumbnails would obscure the
-	// modal card.
+	// modal card. Placements only; data stays resident.
 	if a.inlineHDEnabled() {
-		b.WriteString(hd.KittyDeleteAll())
+		b.WriteString(hd.KittyDeletePlacements())
 		a.emittedLayout = ""
 		a.emittedCells = nil
 		a.animState = nil
@@ -1216,11 +1251,11 @@ func (a *App) drawCenteredCard(b *strings.Builder, title string, lines []string,
 func (a *App) renderOverlay(b *strings.Builder) {
 	// Don't re-render the underlying grid here: re-emitting the kitty
 	// images would push them on top of the overlay card (they live in
-	// kitty's image layer, above plain text). Wipe images and paint
+	// kitty's image layer, above plain text). Hide placements and paint
 	// only a minimal backdrop so the card is the only thing visible.
 	if a.inlineHDEnabled() {
-		b.WriteString(hd.KittyDeleteAll())
-		// The next browse-mode render needs to re-emit cells from
+		b.WriteString(hd.KittyDeletePlacements())
+		// The next browse-mode render needs to re-place cells from
 		// scratch, so reset the per-cell tracking.
 		a.emittedLayout = ""
 		a.emittedCells = nil
@@ -1286,8 +1321,12 @@ func (a *App) renderConfirmDelete(b *strings.Builder) {
 func (a *App) renderHDPreview(b *strings.Builder) {
 	// Drop any prior kitty image from the canvas; sixel/iTerm don't need
 	// this since their pixels live in or scroll with the cell buffer.
+	// This is a real data wipe (d=A) — the preview transmits large
+	// images each frame that must not accumulate — so the grid's
+	// residency tracking is void afterwards.
 	if a.hdProtocol == hd.ProtoKitty.String() {
 		b.WriteString(hd.KittyDeleteAll())
+		a.sentImages = nil
 	}
 	title := accentB("HD PREVIEW") + "  " + section("proto") + " " + cyanS(a.hdProtocol)
 	a.writeLineAt(b, 1, title)
@@ -1356,6 +1395,7 @@ func shortcutTable() [][2]string {
 		{"F2", "Grid zoom OUT (smaller cells)"},
 		{"F3", "Open a different directory"},
 		{"F4", "Re-enter the filter prompt"},
+		{"/", "Re-enter the filter prompt (same as F4)"},
 		{"F5", "Rescan directory"},
 		{"F6", "Toggle GIF generation on / off"},
 		{"F7", "Show directory history"},

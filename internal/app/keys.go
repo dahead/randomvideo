@@ -52,7 +52,16 @@ func (a *App) handleSearchKey(e term.KeyEvent) bool {
 		a.searchInput = ""
 		a.searchCursorPos = 0
 		a.mode = modeGrid
-		a.startScan(text)
+		// Filtering is an in-memory view over the last completed scan —
+		// instant, no disk walk, no thumbnail work. Only when this
+		// session has no live scan of the directory yet (first Enter,
+		// or a master list that merely came from the stale disk cache)
+		// does Enter trigger a real scan.
+		if a.allFiles != nil && a.masterFromScan && !a.loading {
+			a.applyFilter(text)
+		} else {
+			a.startScan(text)
+		}
 		return false
 	case "backspace":
 		if a.searchCursorPos > 0 {
@@ -153,6 +162,25 @@ func (a *App) handleDirInputKey(e term.KeyEvent) bool {
 }
 
 func (a *App) handleHistoryKey(e term.KeyEvent) bool {
+	// Pending "clear ALL? [y/N]" confirmation swallows every key:
+	// y confirms, anything else cancels.
+	if a.historyConfirmClear {
+		a.historyConfirmClear = false
+		if e.Rune == 'y' || e.Rune == 'Y' {
+			if err := config.ClearLastDirs(); err != nil {
+				a.reportError("clear history: %v", err)
+				return false
+			}
+			logger.Event("history_cleared")
+			a.historyDirs = nil
+			a.historyCursor = 0
+			a.mode = modeDirInput
+			a.dirInputValue = ""
+			a.dirInputCursor = 0
+			a.reportError("history cleared — enter a path")
+		}
+		return false
+	}
 	switch e.Key {
 	case "esc":
 		if a.initialPicker {
@@ -181,8 +209,42 @@ func (a *App) handleHistoryKey(e term.KeyEvent) bool {
 	case "enter":
 		a.chooseHistory()
 		return false
+	case "x":
+		a.removeHistoryEntry()
+		return false
+	case "X":
+		if len(a.historyDirs) > 0 {
+			a.historyConfirmClear = true
+		}
+		return false
 	}
 	return false
+}
+
+// removeHistoryEntry deletes the highlighted recent-directory entry
+// (no confirmation — a single entry is cheap to re-add by visiting the
+// directory again). Falls through to the path-input modal when the
+// last entry goes away.
+func (a *App) removeHistoryEntry() {
+	if a.historyCursor < 0 || a.historyCursor >= len(a.historyDirs) {
+		return
+	}
+	removed := a.historyDirs[a.historyCursor]
+	config.RemoveLastDir(removed)
+	a.historyDirs = config.LoadLastDirs()
+	if a.historyCursor >= len(a.historyDirs) {
+		a.historyCursor = len(a.historyDirs) - 1
+	}
+	if a.historyCursor < 0 {
+		a.historyCursor = 0
+	}
+	logger.Event("history_entry_removed", logger.F("dir", removed))
+	if len(a.historyDirs) == 0 {
+		a.mode = modeDirInput
+		a.dirInputValue = ""
+		a.dirInputCursor = 0
+		a.reportError("history is empty now — enter a path")
+	}
 }
 
 func (a *App) handleConfirmDeleteKey(e term.KeyEvent) bool {
@@ -221,9 +283,10 @@ func (a *App) handleHDPreviewKey(e term.KeyEvent) bool {
 }
 
 func (a *App) handleBrowseKey(e term.KeyEvent) bool {
-	// All shortcuts are F-keys, modifier-arrows or Enter/Esc/Tab/Del.
-	// Plain letters and symbols deliberately do nothing here so future
-	// filter/path inputs can stay free.
+	// All shortcuts are F-keys, modifier-arrows or Enter/Esc/Tab/Del,
+	// plus "/" as the single deliberate exception (universal search
+	// key). Other plain letters and symbols do nothing here so the
+	// filter/path inputs stay free.
 	switch e.Key {
 	case "f1":
 		a.prevMode = a.mode
@@ -241,7 +304,10 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 		a.dirInputValue = ""
 		a.dirInputCursor = 0
 		return false
-	case "f4":
+	case "f4", "/":
+		// "/" is the sole plain-symbol shortcut in browse mode — the
+		// universal "search" key. Inside text inputs it still types a
+		// slash (paths!); this case only fires in list/grid mode.
 		a.cancelScan()
 		a.loading = false
 		a.prevMode = a.mode

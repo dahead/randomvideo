@@ -136,6 +136,17 @@ type Pool struct {
 	thumbSrcCount  atomic.Int64
 	gifSrcCount    atomic.Int64
 
+	// Per-operation completion sets for the progress counters: unique
+	// source paths covered by each concrete pipeline operation. The
+	// optimal-thumb set is keyed per bucket because a zoom change is a
+	// new operation with its own coverage. Guarded by srcMu — updates
+	// happen once per finished ffmpeg job, reads once per frame.
+	srcMu        sync.Mutex
+	subSrcSeen   map[string]struct{}
+	optSrcSeen   map[int]map[string]struct{}
+	gifLoSrcSeen map[string]struct{}
+	gifHiSrcSeen map[string]struct{}
+
 	// Last job snapshot — what a worker started most recently. Read by
 	// the renderer once per frame for the "creating thumbnail/gif/…"
 	// activity strip.
@@ -224,6 +235,57 @@ func (p *Pool) ResetSrcCounters() {
 	p.gifSrcSeen.Range(func(k, _ any) bool { p.gifSrcSeen.Delete(k); return true })
 	p.thumbSrcCount.Store(0)
 	p.gifSrcCount.Store(0)
+	p.srcMu.Lock()
+	p.subSrcSeen = nil
+	p.optSrcSeen = nil
+	p.gifLoSrcSeen = nil
+	p.gifHiSrcSeen = nil
+	p.srcMu.Unlock()
+}
+
+// markSrcDone records one finished ffmpeg job in the per-operation
+// coverage set it belongs to: sub-bucket thumb, optimal thumb (per
+// bucket), lo gif or hi gif.
+func (p *Pool) markSrcDone(j ffJob) {
+	p.srcMu.Lock()
+	defer p.srcMu.Unlock()
+	switch {
+	case j.kind == KindThumb && j.bucket == p.cfg.FirstPreviewW:
+		if p.subSrcSeen == nil {
+			p.subSrcSeen = make(map[string]struct{})
+		}
+		p.subSrcSeen[j.path] = struct{}{}
+	case j.kind == KindThumb:
+		if p.optSrcSeen == nil {
+			p.optSrcSeen = make(map[int]map[string]struct{})
+		}
+		set := p.optSrcSeen[j.bucket]
+		if set == nil {
+			set = make(map[string]struct{})
+			p.optSrcSeen[j.bucket] = set
+		}
+		set[j.path] = struct{}{}
+	case j.frames == p.cfg.GifMaxFramesHi && p.cfg.GifMaxFramesHi != p.cfg.GifMaxFrames:
+		if p.gifHiSrcSeen == nil {
+			p.gifHiSrcSeen = make(map[string]struct{})
+		}
+		p.gifHiSrcSeen[j.path] = struct{}{}
+	default:
+		if p.gifLoSrcSeen == nil {
+			p.gifLoSrcSeen = make(map[string]struct{})
+		}
+		p.gifLoSrcSeen[j.path] = struct{}{}
+	}
+}
+
+// SrcProgress reports how many unique source files each pipeline
+// operation has covered so far: sub-bucket thumbs, optimal thumbs for
+// the given bucket, lo gifs and hi gifs. Drives the per-operation
+// progress counters in the activity strip.
+func (p *Pool) SrcProgress(optBucket int) (sub, opt, gifLo, gifHi int) {
+	p.srcMu.Lock()
+	defer p.srcMu.Unlock()
+	return len(p.subSrcSeen), len(p.optSrcSeen[optBucket]), len(p.gifLoSrcSeen), len(p.gifHiSrcSeen)
 }
 
 // LastJob returns a copy of the most recent worker job description.
@@ -506,6 +568,7 @@ func (p *Pool) runFF(j ffJob) {
 		)
 		return
 	}
+	p.markSrcDone(j)
 	if j.kind == KindGif {
 		p.gifFFDone.Add(1)
 		// First time we cache anything for this video → bump the
@@ -529,20 +592,25 @@ func (p *Pool) runFF(j ffJob) {
 // first paint) vs hi (10-frame upgrade) stages — both have separate
 // on-disk paths and separate inflight slots. Pass 0 for KindThumb.
 //
-// Returns immediately. Re-requesting the same (path, kind, bucket,
-// frames) while one is in flight is a no-op (dedup); when the queue is
-// full at the requested priority the request is dropped silently — the
-// next render iteration will re-issue it.
+// Returns immediately. The return value is false only on the warm-
+// cache fast path (output already on disk, no work to do) — callers
+// that pace themselves between requests can skip the pause on false.
+// Re-requesting the same (path, kind, bucket, frames) while one is in
+// flight is a no-op (dedup); when the queue is full at the requested
+// priority the request is dropped silently — the next render
+// iteration will re-issue it.
 //
 // Fast path: if the output file is already on disk we return without
 // touching inflight or queue state. Skipping the worker-pool round-
 // trip for cache hits is a major perf win — without this, every grid
 // render re-issued thumb generation for every visible cell, the
 // worker hit thumb.Generate's early-return, and ffmpegDone ticked up
-// thousands of times per second on a warm cache.
-func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) {
+// thousands of times per second on a warm cache. The hit still counts
+// as coverage for SrcProgress, otherwise a restart on a fully cached
+// directory would show the progress counters stuck at 0 forever.
+func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) bool {
 	if path == "" || bucket <= 0 {
-		return
+		return false
 	}
 	var outPath string
 	switch kind {
@@ -553,7 +621,8 @@ func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) {
 	}
 	if outPath != "" {
 		if _, err := os.Stat(outPath); err == nil {
-			return
+			p.markSrcDone(ffJob{path: path, kind: kind, bucket: bucket, frames: frames})
+			return false
 		}
 	}
 	key := fmt.Sprintf("ff|%d|w%d|f%d|%s", kind, bucket, frames, path)
@@ -573,7 +642,7 @@ func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) {
 		ev := existing.(*inflightVal)
 		oldPri := int(ev.pri.Load())
 		if pri >= oldPri {
-			return
+			return true
 		}
 		oldGen := ev.generation.Load()
 		ev.pri.Store(int32(pri))
@@ -606,7 +675,7 @@ func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) {
 				p.gifFFViewInflight.Add(-1)
 			}
 		}
-		return
+		return true
 	}
 	p.inflightCount.Add(1)
 	if kind == KindGif {
@@ -636,6 +705,7 @@ func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) {
 			p.thumbFFInflight.Add(-1)
 		}
 	}
+	return true
 }
 
 // tileKey + animKey index the encoded-string LRUs. cellCols/cellRows are
@@ -656,13 +726,27 @@ type animKey struct {
 	cellRows uint32
 }
 
-// KittyTile returns the cached kitty escape sequence for the static
+// TileEnc is a fully encoded, transmit-once kitty tile: the a=t escape
+// that uploads the pixels under ID, ready to pair with hd.KittyPlace.
+// The renderer transmits it at most once per (quality, bucket) and
+// re-places by ID on every later draw.
+type TileEnc struct {
+	ID       uint32
+	Transmit string
+}
+
+// KittyIDFor exposes the stable kitty image id the pool derives for a
+// source path, so the renderer can issue placement commands for data
+// the terminal already holds without needing a cache hit.
+func KittyIDFor(path string) uint32 { return gifKittyID(path) }
+
+// KittyTile returns the cached transmit-once encoding for the static
 // thumbnail of path at the given bucket and cell box. On a miss it
 // schedules a background encode at the given priority (if the source
-// thumbnail file exists) and returns "".
-func (p *Pool) KittyTile(path string, bucket int, cellCols, cellRows uint32, pri int) string {
+// thumbnail file exists) and returns nil.
+func (p *Pool) KittyTile(path string, bucket int, cellCols, cellRows uint32, pri int) *TileEnc {
 	if path == "" || cellCols == 0 || cellRows == 0 {
-		return ""
+		return nil
 	}
 	thumbPath := cache.ThumbnailPath(path, bucket)
 	key := tileKey{thumbPath: thumbPath, cellCols: cellCols, cellRows: cellRows}
@@ -670,18 +754,18 @@ func (p *Pool) KittyTile(path string, bucket int, cellCols, cellRows uint32, pri
 	p.tileMu.Lock()
 	if v, ok := p.tileLRU.get(key); ok {
 		p.tileMu.Unlock()
-		if s, ok := v.(string); ok {
-			return s
+		if t, ok := v.(*TileEnc); ok {
+			return t
 		}
-		return ""
+		return nil
 	}
 	p.tileMu.Unlock()
 
 	if _, err := os.Stat(thumbPath); err != nil {
-		return ""
+		return nil
 	}
 	p.scheduleTileEncode(path, thumbPath, key, pri)
-	return ""
+	return nil
 }
 
 func (p *Pool) scheduleTileEncode(srcPath, thumbPath string, key tileKey, pri int) {
@@ -957,14 +1041,15 @@ func (p *Pool) runEncode(j encJob) {
 		// the animation lands later it replaces the still in place
 		// instead of being stacked on top. That kills the
 		// thumbnail-goes-black-while-gif-loads flicker.
-		enc, err := hd.EncodeKitty(img, j.tileK.cellCols, j.tileK.cellRows, gifKittyID(j.srcPath))
+		id := gifKittyID(j.srcPath)
+		enc, err := hd.EncodeKittyTransmit(img, id)
 		if err != nil {
 			p.encodeFailed.Add(1)
 			logger.Error("kitty tile encode", err, logger.F("path", j.fsPath))
 			return
 		}
 		p.tileMu.Lock()
-		p.tileLRU.put(j.tileK, enc)
+		p.tileLRU.put(j.tileK, &TileEnc{ID: id, Transmit: enc})
 		p.tileMu.Unlock()
 	}
 	if j.isAnim {

@@ -22,14 +22,12 @@ Flags:
   --config <path>      use <path> instead of ~/.rv_cache/config.json
   --clear-history      delete the last-directory history and exit
   --headless           run without TUI: scan and exit (for self-tests)
-  --selftest           full pipeline self-test (scan + cache + kitty encode)
   --replay --script <f>  run TUI loop in replay mode (virtual TTY,
                        scriptable keystrokes from <f>)
   --filter <text>      headless: filter substring applied during scan
   --wait-cache         headless: also schedule encoder pool until it drains
   --visible <n>        headless: leading-N files to pre-cache when --wait-cache
-  --sample <n>         selftest: number of files to schedule + verify
-  --timeout <dur>      headless / selftest / replay: hard timeout (e.g. 5m)
+  --timeout <dur>      headless / replay: hard timeout (e.g. 5m)
 
 Config:
   Default location is ~/.rv_cache/config.json. Override with --config.
@@ -49,14 +47,12 @@ func main() {
 		configPath    = flag.String("config", "", "use <path> instead of the default ~/.rv_cache/config.json")
 		clearHistory  = flag.Bool("clear-history", false, "delete the last-directory history (~/.rv_cache/last_dirs.json) and exit")
 		headless      = flag.Bool("headless", false, "run without TUI: scan and exit (for self-tests)")
-		selftest      = flag.Bool("selftest", false, "run full pipeline self-test (scan + cache + kitty encode), reports PASS/FAIL")
 		replay        = flag.Bool("replay", false, "run TUI loop in replay mode: virtual TTY, scriptable keystrokes (--script <path>)")
 		scriptFile    = flag.String("script", "", "replay: path to script file (key/text/wait/quit commands)")
 		filterFlag    = flag.String("filter", "", "headless: filter substring applied during scan")
 		waitCache     = flag.Bool("wait-cache", false, "headless: also schedule encoder pool and wait until it drains")
-		hlTimeout     = flag.Duration("timeout", 5*time.Minute, "headless / selftest / replay: hard timeout")
+		hlTimeout     = flag.Duration("timeout", 5*time.Minute, "headless / replay: hard timeout")
 		hlVisible     = flag.Int("visible", 80, "headless: how many leading files to pre-cache when --wait-cache is set")
-		stSample      = flag.Int("sample", 10, "selftest: how many files to schedule + verify")
 	)
 	flag.Parse()
 
@@ -112,12 +108,6 @@ func main() {
 		if !*headless {
 			config.AddLastDir(rootPath)
 		}
-	}
-
-	if *selftest {
-		code := app.RunSelfTest(rootPath, *stSample, *hlTimeout, cfg)
-		logger.Event("app_exit_normal", logger.F("code", code))
-		os.Exit(code)
 	}
 
 	if *replay {
