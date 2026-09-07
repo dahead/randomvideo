@@ -20,6 +20,32 @@ install -m 0755 "$SRC" "$DEST/rv"
 
 echo "installed: $DEST/rv"
 
+# Desktop entry, so rv is findable as an application in the desktop search.
+# Location derives from DEST: ~/.local/bin -> ~/.local/share/applications,
+# /usr/local/bin -> /usr/local/share/applications. Override with DESKTOP_DIR.
+DESKTOP_DIR="${DESKTOP_DIR:-$(dirname "$DEST")/share/applications}"
+
+mkdir -p "$DESKTOP_DIR"
+cat > "$DESKTOP_DIR/rv.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=rv
+GenericName=Video Browser
+Comment=Terminal browser for large image and video directories
+Exec=$DEST/rv %f
+Terminal=true
+Icon=utilities-terminal
+Categories=AudioVideo;Video;
+Keywords=video;image;thumbnail;preview;browser;randomvideo;
+EOF
+
+echo "installed: $DESKTOP_DIR/rv.desktop"
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
+fi
+
 # PATH hint: only warn, never modify the user's shell rc.
 case ":$PATH:" in
     *":$DEST:"*)

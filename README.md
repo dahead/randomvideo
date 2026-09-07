@@ -17,6 +17,13 @@ DEST=/usr/local/bin sudo ./scripts/deploy.sh     # system-wide
 `scripts/build-linux.sh` produces a stripped Linux/amd64 binary in
 `dist/linux-amd64/rv`; `scripts/deploy.sh` builds and installs it.
 
+`deploy.sh` also installs a desktop entry so `rv` is findable in the
+desktop application search. Its location derives from `DEST`
+(`~/.local/bin` → `~/.local/share/applications`, `/usr/local/bin` →
+`/usr/local/share/applications`); override with `DESKTOP_DIR`. The entry
+uses `Terminal=true`, so it starts in your default terminal — that
+terminal needs kitty graphics support for inline previews.
+
 `ffmpeg` and `ffprobe` must be on PATH for thumbnail and GIF
 generation.
 
