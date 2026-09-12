@@ -13,11 +13,19 @@ import (
 	"randomvideo/internal/logger"
 )
 
-const maxScanWorkers = 4
+const maxScanWorkers = 12
 
-// FindConcurrent walks root recursively, sends matching items to results,
-// and throttles CPU via per-directory sleeps based on cfg.MaxCPUPercent.
-// The scan stops early if ctx is cancelled. results and done are closed when done.
+// FindConcurrent walks root recursively and sends matching items to
+// results. The scan stops early if ctx is cancelled; results and done
+// are closed when it finishes.
+//
+// cfg.MaxCPUPercent scales the number of concurrent directory readers.
+// It used to ALSO insert a sleep after every directory, proportional to
+// how long that directory took to read — at the default 50% that meant
+// sleeping exactly as long as the walk itself, doubling the time before
+// the user's files appeared. A directory walk is dominated by I/O
+// latency, not CPU, so bounding the reader count is the honest way to
+// keep the box responsive; the sleeps are gone.
 func FindConcurrent(ctx context.Context, root, term string, results chan<- Result, done chan<- struct{}, cfg config.AppConfig) {
 	exts := cfg.AllExtensions()
 	termLower := strings.ToLower(term)
@@ -26,12 +34,11 @@ func FindConcurrent(ctx context.Context, root, term string, results chan<- Resul
 	if pct <= 0 || pct > 100 {
 		pct = config.DefaultMaxCPUPercent
 	}
-	yieldRatio := float64(100-pct) / float64(pct)
 
 	numCPU := runtime.NumCPU()
-	workers := int(float64(numCPU) * float64(pct) / 100.0)
-	if workers < 1 {
-		workers = 1
+	workers := numCPU * pct / 100
+	if workers < 2 {
+		workers = 2
 	}
 	if workers > maxScanWorkers {
 		workers = maxScanWorkers
@@ -58,7 +65,6 @@ func FindConcurrent(ctx context.Context, root, term string, results chan<- Resul
 		default:
 		}
 
-		t0 := time.Now()
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			logger.Logf("scan ReadDir error %s: %v", dir, err)
@@ -99,12 +105,6 @@ func FindConcurrent(ctx context.Context, root, term string, results chan<- Resul
 			case <-ctx.Done():
 				return
 			}
-		}
-
-		if yieldRatio > 0 {
-			elapsed := time.Since(t0)
-			sleep := time.Duration(float64(elapsed)*yieldRatio) + 2*time.Millisecond
-			time.Sleep(sleep)
 		}
 	}
 

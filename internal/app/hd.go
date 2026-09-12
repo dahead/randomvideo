@@ -12,9 +12,9 @@ import (
 // hdState holds the cached HD-preview rendering bits for the current
 // selection. Recomputed on selection change so the renderer stays cheap.
 type hdState struct {
-	mu       sync.Mutex
-	protocol hd.Protocol
-	detected bool
+	mu        sync.Mutex
+	protocol  hd.Protocol
+	detected  bool
 	detectErr error
 
 	// What we have prepared for the currently focused file.
@@ -92,11 +92,10 @@ func (a *App) exitHDPreview() {
 	a.hdError = ""
 
 	if hdSt.protocol == hd.ProtoKitty {
-		// Full data wipe (d=A) to free the large preview image; the
-		// grid's residency tracking is void afterwards, so the next
-		// grid paint re-transmits its tiles.
+		// Full data wipe (d=A) frees the large preview image. The grid
+		// re-transmits its tiles on the next paint anyway, so there is
+		// no state to invalidate here.
 		a.t.WriteString(hd.KittyDeleteAll())
-		a.sentImages = nil
 	}
 }
 

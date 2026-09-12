@@ -327,4 +327,3 @@ func shorten(p string, n int) string {
 	}
 	return ".." + p[len(p)-(n-2):]
 }
-

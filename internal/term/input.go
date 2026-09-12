@@ -114,9 +114,9 @@ func Pump(r io.Reader, fd int, out chan<- Event) {
 
 // parser is the state machine that turns raw byte stream into Events.
 type parser struct {
-	state   parserState
-	buf     []byte
-	utf8Buf []byte
+	state    parserState
+	buf      []byte
+	utf8Buf  []byte
 	utf8Need int
 }
 

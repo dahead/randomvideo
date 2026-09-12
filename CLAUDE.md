@@ -53,8 +53,11 @@ points in `internal/app`: `Run` (TUI), `RunHeadless`, `RunReplay`.
   pool (ffmpeg stage → kitty-encode stage), each stage with four strict
   priority queues: visible stills > look-ahead stills > visible GIFs >
   look-ahead GIFs. Encoded kitty escape strings live in bounded LRU caches
-  owned by the pool; the renderer only reads through `KittyTile`/`KittyAnim`
+  owned by the pool; the renderer only reads through `BestTile`/`KittyAnim`
   (cache lookup + background encode on miss) and never encodes itself.
+  `BestTile` is the never-black contract: it falls back to the most
+  recent encoding of the same file from any zoom level when the current
+  cell box has none yet.
 - **`internal/hd`** — kitty / iTerm2 / sixel inline-image encoding, including
   kitty animation frames. Terminal capability detection is protocol-based
   (send a 1×1 query image, wait for the reply), not env-var based.
@@ -75,9 +78,40 @@ cells first get a fast 240 px still, then an in-place upgrade to the
 optimal bucket, then (for videos) an in-place GIF animation upgrade — all
 three share the same kitty image id so swaps never flicker or go black.
 
+Tiles are pre-scaled to the cell box before compression and sent as RGB
+(`f=24`, zlib BestSpeed): a full-resolution payload costs ~2.4 MB, the
+same still scaled to its cell box ~0.3 MB. Data is transmitted (`a=t`)
+and placed (`a=p`) separately, and cells are re-transmitted on every
+layout change — never assume the terminal keeps unplaced image data,
+ghostty frees it. `first_tile` in the log measures start → first
+thumbnail on screen.
+
 ## Conventions
 
-- Key bindings are F-keys, modifier+arrows, and Enter/Esc/Tab/Del only —
-  plain letters/symbols are reserved for the filter and path input fields.
+- Key bindings follow standard Linux/TUI conventions: letters for
+  actions, hjkl/arrows to navigate, `/` to filter, `q` to quit, `?` for
+  help; F-keys are kept as aliases. Plain letters are safe in browse
+  mode because every text field (filter, path) is a modal input with
+  its own key handler.
 - README.md documents flags, config fields, key bindings, and log events;
   update it when changing any of those.
+
+## Product goals (stated by the user, 2026-09-12)
+
+rv exists to show a directory's thumbnails **as fast as possible**; the
+technical means are irrelevant. Opening a new directory must have the
+smallest delay achievable.
+
+- The user must never see black tiles, and **under no circumstance** for a
+  file whose thumbnail has already been computed. Whatever resolution exists
+  is displayed immediately and upgraded in place: small still → detailed
+  still → GIF.
+- Grid presentation (panel, grid, custom elements) and the visual treatment
+  of the selection are the implementer's choice. Requirements: a clean,
+  scalable, zoomable TUI and an unmistakable selection marker.
+- Standing authority to change whatever is necessary — rendering pipeline,
+  threading, parallelism, new workers — and to audit the code for maximum
+  performance.
+- Key bindings follow standard Linux/TUI conventions (letters for actions,
+  `/` for filtering, `q` to quit), not an F-key-only scheme. F-keys remain
+  as aliases.

@@ -64,14 +64,24 @@ func RunReplay(rootPath, scriptPath string, timeout time.Duration, cfg config.Ap
 	defer inR.Close()
 	defer inW.Close()
 
-	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	// Output sink. By default the rendered byte stream is thrown away —
+	// the replay exercises the loop, not a screen. Set RV_REPLAY_OUT to
+	// a file path to capture it instead: that is the only way to verify
+	// from here what the renderer actually emitted (which cells got
+	// image data, whether a modal round-trip re-transmitted them),
+	// since there is no terminal to look at.
+	outPath := os.Getenv("RV_REPLAY_OUT")
+	if outPath == "" {
+		outPath = os.DevNull
+	}
+	out, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "replay: open /dev/null: %v\n", err)
+		fmt.Fprintf(os.Stderr, "replay: open %s: %v\n", outPath, err)
 		return 2
 	}
-	defer devnull.Close()
+	defer out.Close()
 
-	t := term.NewVirtual(inR, devnull)
+	t := term.NewVirtual(inR, out)
 	// Not deferring Restore — virtual term has nothing to restore.
 
 	// Pin protocol to kitty; replay tests the loop, not detection. The
@@ -82,6 +92,7 @@ func RunReplay(rootPath, scriptPath string, timeout time.Duration, cfg config.Ap
 	logger.Event("replay_start",
 		logger.F("script", scriptPath),
 		logger.F("root", rootPath),
+		logger.F("out", outPath),
 		logger.F("timeout_sec", int(timeout.Seconds())),
 	)
 
@@ -91,27 +102,30 @@ func RunReplay(rootPath, scriptPath string, timeout time.Duration, cfg config.Ap
 	// kitty/ghostty report cells — the encoder picks an optimal
 	// thumbnail bucket from cellPxW × (cellW-1).
 	a := &App{
-		cfg:      cfg,
-		rootPath: rootPath,
-		t:        t,
-		events:   make(chan term.Event, 128),
-		redraw:   make(chan struct{}, 1),
-		cols:     161,
-		rows:     60,
-		gridCols: defaultGridCols,
-		gridRows: defaultGridRows,
-		gridZoom: cfg.GridZoom,
-		cellPxW:  19,
-		cellPxH:  46,
-		sortMode: sortNameAsc,
+		cfg:       cfg,
+		rootPath:  rootPath,
+		t:         t,
+		events:    make(chan term.Event, 128),
+		redraw:    make(chan struct{}, 1),
+		cols:      161,
+		rows:      60,
+		gridCols:  defaultGridCols,
+		gridRows:  defaultGridRows,
+		gridZoom:  cfg.GridZoom,
+		cellPxW:   19,
+		cellPxH:   46,
+		sortMode:  sortNameAsc,
+		startedAt: time.Now(),
 	}
 	a.pool = genqueue.New(cfg, a.requestRedraw, a.imageReady)
+	a.pool.SetCellPixels(a.cellPxW, a.cellPxH)
 
 	go term.Pump(inR, int(inR.Fd()), a.events)
 
 	if rootPath != "" {
 		a.loadCachedFiles()
-		a.mode = modeSearch
+		a.mode = modeGrid
+		a.startScan("")
 	} else {
 		a.mode = modeDirInput
 		a.initialPicker = true

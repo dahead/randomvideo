@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"sort"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -58,10 +56,10 @@ type App struct {
 	cfg      config.AppConfig
 	rootPath string
 
-	t         *term.Term
-	events    chan term.Event
-	cols      int
-	rows      int
+	t      *term.Term
+	events chan term.Event
+	cols   int
+	rows   int
 
 	mode     mode
 	prevMode mode
@@ -111,6 +109,14 @@ type App struct {
 
 	errorMessage string
 	loading      bool
+
+	// scanBuf accumulates a scan's results while the previous list
+	// (disk cache or earlier scan) stays on screen; scanStreaming is
+	// true instead when there was nothing to show, in which case
+	// results go straight into a.files so the first page fills as the
+	// walk progresses.
+	scanBuf       []Item
+	scanStreaming bool
 
 	scanResults   <-chan scan.Result
 	scanDone      <-chan struct{}
@@ -166,6 +172,13 @@ type App struct {
 	imgReadySeq  atomic.Uint64
 	imgReadySeen uint64
 
+	// startedAt is the process's UI start instant, and
+	// firstTileLogged guards the one-shot first_tile event. Together
+	// they measure the number this project exists to minimise: the
+	// delay between opening a directory and seeing a picture.
+	startedAt       time.Time
+	firstTileLogged bool
+
 	// One-shot flag: set after the first time renderGridHD has actually
 	// drawn cells, so we can emit a single diagnostic log event with
 	// the resolved layout / cache result for cell 0. Without this,
@@ -207,17 +220,10 @@ type App struct {
 	// ticking — see App.hasActiveAnimations.
 	animState map[int]*animPlay
 
-	// sentImages tracks, per source path, which image data the terminal
-	// currently holds resident under that path's kitty id: the quality
-	// level (qTileSub / qTileOpt / qAnim*) and the thumbnail bucket it
-	// was encoded from. Whenever the needed (quality, bucket) is already
-	// resident, the renderer draws the cell with a ~30-byte placement
-	// command instead of re-uploading pixels — that is what makes page
-	// flips, filter changes and modal round-trips instant. seq is a
-	// recency stamp for evicting the oldest resident images once the
-	// terminal holds more than sentImagesCap of them.
-	sentImages map[string]sentImage
-	sentTick   uint64
+	// overlayScroll is the first visible line of the help overlay. The
+	// shortcut table is taller than a small terminal, so the card
+	// scrolls instead of being clipped.
+	overlayScroll int
 
 	// pendingImageFlush requests a real data wipe (kitty d=A) on the
 	// next full-clear render, freeing every resident image in the
@@ -233,48 +239,6 @@ type App struct {
 	geomBucket atomic.Int32
 	geomCC     atomic.Int32
 	geomCR     atomic.Int32
-}
-
-// sentImage describes what data is resident in the terminal for a path.
-type sentImage struct {
-	q      int
-	bucket int
-	seq    uint64
-}
-
-// sentImagesCap bounds how many images the terminal is allowed to keep
-// resident. Each image is a decoded bucket-sized bitmap in the
-// terminal's memory (~100-250 KB); 512 caps that at ~100 MB while
-// covering dozens of grid pages for instant re-placement.
-const sentImagesCap = 512
-
-// noteSent records that the terminal now holds (q, bucket) data for
-// path, and evicts the oldest resident images past sentImagesCap by
-// appending kitty delete-by-id escapes to b.
-func (a *App) noteSent(b *strings.Builder, path string, q, bucket int) {
-	if a.sentImages == nil {
-		a.sentImages = make(map[string]sentImage)
-	}
-	a.sentTick++
-	a.sentImages[path] = sentImage{q: q, bucket: bucket, seq: a.sentTick}
-	if len(a.sentImages) <= sentImagesCap {
-		return
-	}
-	// Evict the oldest ~1/8 in one sweep so the O(n) scan is amortized.
-	type cand struct {
-		path string
-		seq  uint64
-	}
-	var oldest []cand
-	for p, s := range a.sentImages {
-		oldest = append(oldest, cand{p, s.seq})
-	}
-	sort.Slice(oldest, func(i, j int) bool { return oldest[i].seq < oldest[j].seq })
-	evict := len(a.sentImages) - sentImagesCap + sentImagesCap/8
-	for i := 0; i < evict && i < len(oldest); i++ {
-		b.WriteString(hd.KittyDeleteImage(genqueue.KittyIDFor(oldest[i].path)))
-		delete(a.sentImages, oldest[i].path)
-	}
 }
 
 // animPlay tracks one cell's running gif animation: which frame is on

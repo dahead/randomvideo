@@ -17,12 +17,13 @@ func testImage(w, h int) *image.RGBA {
 	return img
 }
 
-func TestEncodeKittyTransmit(t *testing.T) {
-	esc, err := EncodeKittyTransmit(testImage(8, 4), 42)
+func TestEncodeTileTransmitOnly(t *testing.T) {
+	tile, err := EncodeTile(testImage(8, 4), 42, 64, 64)
 	if err != nil {
-		t.Fatalf("EncodeKittyTransmit: %v", err)
+		t.Fatalf("EncodeTile: %v", err)
 	}
-	if !strings.HasPrefix(esc, "\x1b_Ga=t,f=32,s=8,v=4,o=z,i=42,q=2,") {
+	esc := tile.Transmit
+	if !strings.HasPrefix(esc, "\x1b_Ga=t,f=24,s=8,v=4,o=z,i=42,q=2,") {
 		t.Fatalf("unexpected header: %q", esc[:40])
 	}
 	if !strings.HasSuffix(esc, "\x1b\\") {
@@ -33,12 +34,13 @@ func TestEncodeKittyTransmit(t *testing.T) {
 	}
 }
 
-func TestEncodeKittyTransmitChunking(t *testing.T) {
+func TestEncodeTileChunking(t *testing.T) {
 	// Large enough that the base64 payload exceeds one 4096-byte chunk.
-	esc, err := EncodeKittyTransmit(testImage(256, 256), 7)
+	tile, err := EncodeTile(testImage(256, 256), 7, 4096, 4096)
 	if err != nil {
-		t.Fatalf("EncodeKittyTransmit: %v", err)
+		t.Fatalf("EncodeTile: %v", err)
 	}
+	esc := tile.Transmit
 	if !strings.Contains(esc, "m=1;") {
 		t.Fatalf("expected continuation chunks (m=1) in large payload")
 	}
@@ -55,10 +57,10 @@ func TestKittyPlace(t *testing.T) {
 	}
 }
 
-func TestKittyDeletePlacementsKeepsData(t *testing.T) {
-	// Lowercase d=a deletes placements but keeps image data resident —
-	// the whole point of the transmit-once renderer. Uppercase would
-	// silently reintroduce full re-uploads on every page flip.
+func TestKittyDeleteEscapes(t *testing.T) {
+	// d=a drops placements only, d=A frees the image data as well. The
+	// renderer must not depend on data surviving a d=a — ghostty frees
+	// unplaced images — so both are just "the screen is now empty".
 	if got := KittyDeletePlacements(); got != "\x1b_Ga=d,d=a\x1b\\" {
 		t.Fatalf("KittyDeletePlacements = %q", got)
 	}

@@ -50,8 +50,10 @@ tiles in the grid view.
 rv /path/to/media
 ```
 
-If no directory is given, the recent-directories popup opens (or the
-path-input modal if the history is empty).
+Opening a directory goes straight to the grid and starts scanning and
+thumbnailing immediately — there is no prompt between the command and
+the first picture. If no directory is given, the recent-directories
+popup opens (or the path-input modal if the history is empty).
 
 ```text
 rv [flags] <path>
@@ -69,38 +71,44 @@ Flags:
 
 ## Key Bindings
 
-All shortcuts are F-keys, modifier+arrow combinations or
-`Enter`/`Esc`/`Tab`/`Del`. No plain letters or symbols — leaves the
-input fields free for typing the filter / path text.
+Bindings follow the conventions of a standard Linux TUI: `hjkl` and
+arrows move, `g`/`G` jump to the ends, `/` filters, `q` quits, `?`
+shows help. Letters are free for actions because every text field
+(filter, path) is a modal input with its own key handler. The former
+F-key-only scheme is kept as aliases.
 
-| Key                  | Action                                            |
-|----------------------|---------------------------------------------------|
-| `Enter`              | Open selected file                                |
-| `Esc`                | Back to filter / close modal                      |
-| `Ctrl+C`             | Quit (always works, even if the UI is stuck)     |
-| `/`                  | Open the filter prompt (same as F4)              |
-| `Tab`                | Toggle list / grid                                |
-| Arrows               | Navigate (page-flip at the page edge in grid)    |
-| `PgUp` / `PgDn`      | One full page                                    |
-| `Home` / `End`       | First / last page                                |
-| `Del`                | Move file to trash (with confirm)                |
-| `Shift+Del`          | Delete file permanently (with confirm)           |
-| `F1`                 | Toggle keyboard-shortcut overlay                 |
-| `F2`                 | Grid zoom OUT (smaller cells)                    |
-| `F3`                 | Open a different directory                       |
-| `F4`                 | Re-enter the filter prompt                       |
-| `F5`                 | Rescan current directory                         |
-| `F6`                 | Toggle GIF generation on / off                   |
-| `F7`                 | Recent directories                               |
-| `F8`                 | HD preview of selection                          |
-| `F9`                 | Open a random file                               |
-| `F10`                | Shuffle file list                                |
-| `F11`                | Cycle sort: name asc / desc, modified asc / desc |
-| `F12`                | Grid zoom IN (bigger cells)                      |
-| `Shift+Left/Right`   | Grid columns -1 / +1                             |
-| `Shift+Up/Down`      | Grid rows -1 / +1                                |
+| Key                | Action                                            |
+|--------------------|---------------------------------------------------|
+| `h j k l`, arrows  | Move selection (page-flip at the page edge)       |
+| `PgUp` / `PgDn`    | Previous / next page                              |
+| `g` / `G`          | First / last file                                 |
+| `Enter`, `o`       | Open selected file                                |
+| `f`                | Fullscreen HD preview (`F8`)                      |
+| `Tab`              | Toggle grid / list view                           |
+| `+` / `-`          | Zoom in / out — bigger / smaller cells (`F12`/`F2`) |
+| `[` / `]`          | Fewer / more columns (also `Shift+Left/Right`)    |
+| `{` / `}`          | Fewer / more rows (also `Shift+Up/Down`)          |
+| `a`                | Toggle animated GIF previews (`F6`)               |
+| `/`                | Filter the file list (`F4`)                       |
+| `c`                | Open another directory (`F3`)                     |
+| `H`                | Recent directories (`F7`)                         |
+| `r`                | Rescan current directory (`F5`)                   |
+| `s`                | Cycle sort: name / modified, asc / desc (`F11`)   |
+| `z`                | Shuffle the list (`F10`)                          |
+| `R`                | Open a random file (`F9`)                         |
+| `x`, `Del`         | Move to trash (with confirm)                      |
+| `X`, `Shift+Del`   | Delete permanently (with confirm)                 |
+| `?`, `F1`          | Toggle the shortcut overlay                       |
+| `Esc`              | Clear an active filter / close a modal            |
+| `q`, `Ctrl+C`      | Quit (`Ctrl+C` works even if the UI is stuck)     |
 
-In the recent-directories popup (`F7` / app start):
+`Esc` never quits — it only clears a filter or closes a modal.
+
+The shortcut overlay (`?`) scrolls with the arrow keys, `j`/`k`,
+`PgUp`/`PgDn` and `g`/`G` when it is taller than the terminal; any
+other key closes it.
+
+In the recent-directories popup (`H` / app start):
 
 | Key | Action                                             |
 |-----|----------------------------------------------------|
@@ -144,41 +152,66 @@ During a scan the strip shows `indexing <path> N found` instead.
 
 ## Pipeline Behaviour
 
-1. **Scan** the directory recursively (4 walkers, throttled to
-   `max_cpu_percent`). The scan always collects the whole directory;
-   the filter is applied in memory afterwards, so changing or clearing
-   the filter later is instant and never re-walks the disk.
-2. **Sub-bucket thumbnails** (240 px) for every visible cell at
-   highest priority — the screen fills with low-quality stills within
-   a second.
-3. **Optimal-bucket thumbnails** (auto from cell pixel size) for the
-   visible window upgrade once wave 1 drains. Same kitty image-id, so
-   the swap is in-place — no flicker.
+The rule the pipeline is built around: **a file whose thumbnail has
+been computed is never drawn as a black cell again.** Every visible
+cell asks the pool for the best encoding it currently has and draws it
+at once; better encodings replace it in place under the same kitty
+image id.
+
+1. **Scan** the directory recursively. `max_cpu_percent` scales the
+   number of concurrent directory readers (there are no throttling
+   sleeps — a walk is I/O-bound). The scan always collects the whole
+   directory; the filter is applied in memory afterwards, so changing
+   or clearing it later is instant and never re-walks the disk. A
+   previous file list (disk cache or earlier scan) stays on screen with
+   its thumbnails while the fresh walk runs.
+2. **Sub-bucket thumbnails** (240 px) for every visible cell at the
+   highest priority — the screen fills within a few hundred
+   milliseconds even on a cold cache.
+3. **Optimal-bucket thumbnails** (picked from the cell's pixel size)
+   upgrade the visible window once wave 1 drains.
 4. **Background-cache pass** (after `scan_done`):
    - Phase 1: sub-bucket thumb for every file in the directory.
-   - Phase 1b: display-quality thumb (current zoom bucket) for every
-     file — page flips to never-visited pages never wait on ffmpeg.
+   - Phase 1b: display-quality thumb at the current zoom bucket for
+     every file — page flips to never-visited pages never wait on
+     ffmpeg.
    - Phase 2: lo then hi GIF for every video at the grid bucket, if
      `gif_enabled`.
-   - Phase 3: kitty animation bundles (lo + hi) pre-encoded for every
-     video at the live grid geometry — moving the cursor onto a video
-     never triggers encode work.
-   All at the look-ahead priority lane so the visible window always
-   wins.
-5. **Animation upgrade** when the gif lands in cache, again sharing
-   the kitty image-id with the still — no black gap.
+   All in the look-ahead priority lane, so the visible window always
+   wins. The pass uses back-pressure rather than pacing sleeps.
+5. **Animation upgrade** when the gif lands in cache, again sharing the
+   kitty image id with the still — no black gap. Only the cell under
+   the cursor animates.
 
-## Transmit-once rendering
+Kitty animation bundles are not pre-encoded: only the cursor cell
+animates, the encode takes tens of milliseconds once the gif is on
+disk, and a bundle holds every frame in memory.
 
-Every tile's pixels are uploaded to the terminal exactly once (kitty
-`a=t`); drawing a cell afterwards is a ~30-byte placement command
-(`a=p`) served from the terminal's own image storage. Page flips,
-filter changes and modal round-trips only delete placements (`d=a`) and
-re-place — nothing is re-transmitted, nothing is re-decoded, and the
-grid appears at once instead of thumbnail-by-thumbnail. Re-entering the
-filter and confirming an unchanged filter redraws nothing at all. The
-terminal keeps at most ~512 images resident; the oldest are freed
-(`d=I`) as new ones are transmitted.
+## Rendering
+
+Tiles are **pre-scaled to the cell box they will occupy** before being
+compressed, and transmitted without an alpha channel (kitty `f=24`,
+zlib at BestSpeed). That is the single biggest lever in the whole
+pipeline: a 640x960 cache thumbnail costs ~2.4 MB as a kitty payload,
+the same still scaled to the cell box it actually fills costs ~0.3 MB.
+Pixels are also no longer scaled by the terminal, so thumbnails keep
+their aspect ratio instead of being stretched to the cell.
+
+Pixel data is transmitted (`a=t`) and displayed by a separate placement
+(`a=p`), and a cell is re-transmitted whenever the layout changes
+(zoom, page flip, modal round-trip). rv deliberately does **not**
+assume the terminal keeps image data that has no placement left —
+ghostty frees it, which used to turn the whole grid black after closing
+a modal or changing the grid size, with only the cursor cell (whose
+animation re-transmits every frame) surviving. A pre-scaled tile is
+small enough that re-sending it is cheaper than the bookkeeping needed
+to avoid it.
+
+When an encoding for the current cell box does not exist yet, the pool
+returns the most recent encoding of the same file from any zoom level
+and the renderer fits it into the new box. That is what makes a zoom
+change free of black cells: the picture is right immediately, just
+softer, until the correctly sized encode lands.
 
 ## Configuration
 
@@ -189,7 +222,7 @@ defaults and forward-migrated when the binary upgrades.
 |----------------------|---------|------------------------------------------------|
 | `video_extensions`   | mp4 mkv avi mov wmv flv webm | which extensions count as video |
 | `image_extensions`   | jpg jpeg png bmp webp gif tiff | which extensions count as image |
-| `max_cpu_percent`    | 50      | caps scan + ffmpeg + encoder workers           |
+| `max_cpu_percent`    | 50      | scales the number of scan walkers (ffmpeg / encoder pools are sized from the core count) |
 | `grid_zoom`          | 6       | (legacy; cell height now driven by `gridRows`) |
 | `max_last_dirs`      | 10      | recent-directories history length              |
 | `first_preview_w`    | 240     | width of the fast first-paint thumbnail        |
@@ -200,7 +233,7 @@ defaults and forward-migrated when the binary upgrades.
 | `thumb_cache_gb`     | 2       | total .jpg cache cap (oldest mtime evicted)    |
 | `gif_cache_gb`       | 5       | total .gif cache cap                           |
 
-`F6` toggles `gif_enabled` at runtime (in-memory only; persist via
+`a` (or `F6`) toggles `gif_enabled` at runtime (in-memory only; persist via
 `config.json` for permanence).
 
 ## Cache
@@ -223,10 +256,18 @@ grep -E "scan_done|hd_detect|loop_heartbeat" /tmp/randomvideo.log
 ```
 
 Lifecycle events: `app_start`, `hd_detect`, `scan_walk_start`,
-`scan_walk_done`, `scan_done`, `scan_done_received`, `bgcache_start`,
-`bgcache_done`, `gif_generated`, `anim_encoded`, `loop_heartbeat`,
-`browse_key`, `resize_event`, `layout_change`, `app_exit_normal`,
-`app_exit_crash`.
+`scan_walk_done`, `scan_done`, `scan_done_received`, `first_tile`,
+`bgcache_start`, `bgcache_done`, `gif_generated`, `anim_encoded`,
+`loop_heartbeat`, `browse_key`, `resize_event`, `layout_change`,
+`app_exit_normal`, `app_exit_crash`.
+
+`first_tile` carries the metric this project exists to minimise: the
+delay in milliseconds between app start and the first thumbnail
+reaching the terminal.
+
+```bash
+grep first_tile /tmp/randomvideo.log
+```
 
 ## Replay
 
@@ -248,6 +289,17 @@ quit
 
 Every keystroke + every layout change is logged, so live UI bugs can
 be reproduced and pinned down off the user's machine.
+
+Set `RV_REPLAY_OUT=<file>` to capture the rendered byte stream instead
+of discarding it. That is the only way to check what the renderer
+actually emitted without a terminal to look at — e.g. counting the
+`a=t` transmissions after a modal closes to prove that every visible
+cell really was re-sent:
+
+```bash
+RV_REPLAY_OUT=/tmp/rv.out rv --replay --script s.txt /path/to/dir
+grep -c $'\x1b_Ga=t' /tmp/rv.out
+```
 
 ## Dependencies
 

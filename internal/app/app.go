@@ -47,7 +47,7 @@ func hexPreview(b []byte, limit int) string {
 //
 // When rootPath is empty, the app boots into the path picker: history popup
 // when prior directories exist, otherwise the path-input modal. Passing a
-// rootPath skips straight to the filter prompt for that directory.
+// rootPath goes straight to the grid and starts scanning immediately.
 func Run(rootPath string, cfg config.AppConfig) error {
 	t, err := term.Init(os.Stdin, os.Stdout)
 	if err != nil {
@@ -114,27 +114,36 @@ func Run(rootPath string, cfg config.AppConfig) error {
 	)
 
 	a := &App{
-		cfg:      cfg,
-		rootPath: rootPath,
-		t:        t,
-		events:   make(chan term.Event, 128),
-		redraw:   make(chan struct{}, 1),
-		cols:     cols,
-		rows:     rows,
-		gridCols: defaultGridCols,
-		gridRows: defaultGridRows,
-		gridZoom: cfg.GridZoom,
-		cellPxW:  pxW,
-		cellPxH:  pxH,
-		sortMode: sortNameAsc,
+		cfg:       cfg,
+		rootPath:  rootPath,
+		t:         t,
+		events:    make(chan term.Event, 128),
+		redraw:    make(chan struct{}, 1),
+		cols:      cols,
+		rows:      rows,
+		gridCols:  defaultGridCols,
+		gridRows:  defaultGridRows,
+		gridZoom:  cfg.GridZoom,
+		cellPxW:   pxW,
+		cellPxH:   pxH,
+		sortMode:  sortNameAsc,
+		startedAt: time.Now(),
 	}
 	a.pool = genqueue.New(cfg, a.requestRedraw, a.imageReady)
+	a.pool.SetCellPixels(pxW, pxH)
 
 	go term.Pump(t.In(), int(t.In().Fd()), a.events)
 
 	if rootPath != "" {
+		// Straight into the grid and start scanning immediately. The
+		// old flow opened a filter prompt first and only scanned on
+		// Enter, which put a keystroke between "rv <dir>" and the
+		// first thumbnail. The cached file list (if any) is displayed
+		// while the fresh scan runs, so tiles are on screen before the
+		// walk even finishes.
 		a.loadCachedFiles()
-		a.mode = modeSearch
+		a.mode = modeGrid
+		a.startScan("")
 	} else if dirs := config.LoadLastDirs(); len(dirs) > 0 {
 		a.historyDirs = dirs
 		a.historyCursor = 0
@@ -211,9 +220,17 @@ func (a *App) loop() error {
 			// `if ok` guard meant handleScanComplete never fired and
 			// a.loading stayed true forever, which suppressed every
 			// kitty image emit downstream. Always finalize on close.
+			//
+			// The scanner closes results and done back to back, so this
+			// case can win the select while results are still sitting
+			// in the channel buffer. Drain them first: finalising on a
+			// partial list truncates the directory, and with a warm
+			// cache on screen it replaced a full grid with nothing.
+			a.drainScanResults()
 			logger.Event("scan_done_received",
 				logger.F("ok", ok),
 				logger.F("files", len(a.files)),
+				logger.F("found", a.scanFound()),
 			)
 			a.scanDone = nil
 			a.handleScanComplete()
@@ -274,6 +291,25 @@ func (a *App) loop() error {
 				)
 			}
 			logger.Event("loop_heartbeat", fields...)
+		}
+	}
+}
+
+// drainScanResults absorbs every result still buffered in the scan
+// channel and returns when it is empty or closed. Called before
+// finalising a scan so no file is lost to the close(results) /
+// close(done) select race.
+func (a *App) drainScanResults() {
+	for a.scanResults != nil {
+		select {
+		case r, ok := <-a.scanResults:
+			if !ok {
+				a.scanResults = nil
+				return
+			}
+			a.handleScanResult(r)
+		default:
+			return
 		}
 	}
 }
@@ -369,12 +405,20 @@ func (a *App) loadCachedFiles() {
 func (a *App) startScan(termText string) {
 	a.cancelScan()
 	a.cancelBackgroundCache()
-	a.files = a.files[:0]
-	a.allFiles = nil
+	// When something is already on screen (a previous scan or the disk
+	// cache), keep showing it and accumulate the fresh walk in a side
+	// buffer. Wiping the list first would black out a grid full of
+	// perfectly good thumbnails for the duration of the walk.
+	a.scanStreaming = len(a.files) == 0
+	a.scanBuf = nil
+	if a.scanStreaming {
+		a.files = a.files[:0]
+		a.allFiles = nil
+		a.cursor = 0
+		a.listOffset = 0
+	}
 	a.masterFromScan = false
 	a.filterText = termText
-	a.cursor = 0
-	a.listOffset = 0
 	a.loading = true
 	a.errorMessage = ""
 	a.totalVideos = 0
@@ -420,11 +464,21 @@ func (a *App) cancelBackgroundCache() {
 // stream in at the end of the slice; handleScanComplete flips the version
 // once at the end (after sort) to trigger the final repaint.
 func (a *App) handleScanResult(r scan.Result) {
-	a.files = append(a.files, Item{
-		Path:    r.Path,
-		Title:   r.Title,
-		ModTime: r.ModTime,
-	})
+	it := Item{Path: r.Path, Title: r.Title, ModTime: r.ModTime}
+	if a.scanStreaming {
+		a.files = append(a.files, it)
+		return
+	}
+	a.scanBuf = append(a.scanBuf, it)
+}
+
+// scanFound is how many files the running scan has seen so far —
+// a.files while streaming into the view, the side buffer otherwise.
+func (a *App) scanFound() int {
+	if a.scanStreaming {
+		return len(a.files)
+	}
+	return len(a.scanBuf)
 }
 
 // handleScanComplete finalizes a scan: persist to cache and stop the spinner.
@@ -438,7 +492,12 @@ func (a *App) handleScanComplete() {
 	// as the master list, then narrow the visible view by the filter the
 	// user typed. Directory totals (counters, LEDs, background cache)
 	// always come from the master list, not the filtered view.
-	a.allFiles = append([]Item(nil), a.files...)
+	if a.scanStreaming {
+		a.allFiles = append([]Item(nil), a.files...)
+	} else {
+		a.allFiles = a.scanBuf
+		a.scanBuf = nil
+	}
 	a.masterFromScan = true
 	sortItems(a.allFiles, a.sortMode)
 	a.persistCache()
@@ -473,14 +532,19 @@ func (a *App) handleScanComplete() {
 //	Phase 1b: display-quality thumbnail (current zoom bucket) for
 //	          every file — page flips never wait on ffmpeg again
 //	Phase 2:  lo gif for every video, then hi gif for every video
-//	Phase 3:  kitty animation bundles (lo + hi) pre-encoded for every
-//	          video at the live grid geometry, so moving the cursor
-//	          onto a video never triggers an encode
 //
-// Everything goes to the look-ahead priority lane so the visible-window
-// scheduler in renderGridHD always wins. Throttled with small sleeps
-// between requests so the priority queue doesn't drop everything past
-// its cap.
+// Everything goes to the look-ahead priority lane, so the visible-window
+// scheduler in renderGridHD always wins. Requests use RequestWait:
+// the pass blocks when a queue is full instead of pacing itself with
+// sleeps (the old version slept 5 ms per file, which on a 4000-file
+// directory meant 20 seconds of doing nothing before the background
+// sweep had even been issued).
+//
+// Kitty animation bundles are deliberately NOT pre-encoded here. Only
+// the cursor cell animates, the encode takes a few tens of
+// milliseconds once the gif is on disk, and a bundle holds every frame
+// in memory — warming hundreds of them cost hundreds of megabytes to
+// save a delay the user cannot perceive.
 func (a *App) startBackgroundCache() {
 	a.cancelBackgroundCache()
 	if a.pool == nil || len(a.allFiles) == 0 {
@@ -502,19 +566,16 @@ func (a *App) startBackgroundCache() {
 	// Geometry fallback for the pre-first-paint window, computed here on
 	// the UI goroutine (a.cols etc. are not goroutine-safe). The worker
 	// prefers the live atomics published by renderGridHD.
-	fbCellW := a.cols / max(a.gridCols, 1)
+	fbCellW := a.cols/max(a.gridCols, 1) - 2
 	if fbCellW < 6 {
 		fbCellW = 6
 	}
-	fbBucket := config.PickThumbBucket((fbCellW - 1) * a.cellPxW)
-	geometry := func() (bucket int, cc, cr uint32) {
-		bucket = int(a.geomBucket.Load())
-		cc = uint32(a.geomCC.Load())
-		cr = uint32(a.geomCR.Load())
-		if bucket <= 0 || cc == 0 || cr == 0 {
-			bucket, cc, cr = fbBucket, uint32(fbCellW-1), 6
+	fbBucket := config.PickThumbBucket(fbCellW * a.cellPxW)
+	geometry := func() int {
+		if bucket := int(a.geomBucket.Load()); bucket > 0 {
+			return bucket
 		}
-		return
+		return fbBucket
 	}
 
 	logger.Event("bgcache_start",
@@ -525,40 +586,22 @@ func (a *App) startBackgroundCache() {
 	)
 
 	go func() {
-		sleep := func(d time.Duration) bool {
-			select {
-			case <-ctx.Done():
-				return false
-			case <-time.After(d):
-				return true
-			}
-		}
-		// Phase 1: fast 240px thumbnail file for every file. Request
-		// returns false on a warm-cache hit (thumb already on disk) —
-		// no ffmpeg was scheduled, so skip the pacing sleep. On a fully
-		// cached directory the sweep then finishes in milliseconds and
-		// the progress strip can hide right after startup.
+		// Phase 1: fast 240px thumbnail for every file.
 		for _, f := range files {
 			if ctx.Err() != nil {
 				return
 			}
-			if a.pool.Request(f.Path, genqueue.KindThumb, subW, 0, genqueue.PriAhead) && !sleep(5*time.Millisecond) {
-				return
-			}
+			a.pool.RequestWait(ctx, f.Path, genqueue.KindThumb, subW, 0, genqueue.PriAhead)
 		}
-		// Phase 1b: display-quality thumbnail for every file at the
-		// zoom bucket currently on screen. This is what lets a page
-		// flip to a never-visited page draw instantly instead of
-		// spiking ffmpeg.
-		optBucket, _, _ := geometry()
-		if optBucket != subW {
+		// Phase 1b: display-quality thumbnail at the zoom bucket
+		// currently on screen. This is what lets a page flip to a
+		// never-visited page draw instantly instead of spiking ffmpeg.
+		if optBucket := geometry(); optBucket != subW {
 			for _, f := range files {
 				if ctx.Err() != nil {
 					return
 				}
-				if a.pool.Request(f.Path, genqueue.KindThumb, optBucket, 0, genqueue.PriAhead) && !sleep(5*time.Millisecond) {
-					return
-				}
+				a.pool.RequestWait(ctx, f.Path, genqueue.KindThumb, optBucket, 0, genqueue.PriAhead)
 			}
 		}
 		if !gifEnabled || len(videos) == 0 {
@@ -567,12 +610,11 @@ func (a *App) startBackgroundCache() {
 		}
 		// Phase 2: gif files for every video — lo first (fast movement
 		// everywhere), then hi (the smooth upgrade the cursor cell
-		// shows). Generated at the GRID bucket, because that's the only
-		// size the renderer ever asks for — a gif at any other bucket
-		// is dead weight on disk. Gated on the viewport's gif pipeline
+		// shows). Generated at the grid bucket, the only size the
+		// renderer ever asks for. Gated on the viewport's gif pipeline
 		// being drained so the user's visible cells animate first.
 		waitForViewportGifs(ctx, a.pool)
-		gifBucket, _, _ := geometry()
+		gifBucket := geometry()
 		logger.Event("bgcache_phase2_start",
 			logger.F("videos", len(videos)),
 			logger.F("bucket", gifBucket),
@@ -581,76 +623,17 @@ func (a *App) startBackgroundCache() {
 			if ctx.Err() != nil {
 				return
 			}
-			if a.pool.Request(p, genqueue.KindGif, gifBucket, a.cfg.GifMaxFrames, genqueue.PriAhead) && !sleep(20*time.Millisecond) {
-				return
-			}
+			a.pool.RequestWait(ctx, p, genqueue.KindGif, gifBucket, a.cfg.GifMaxFrames, genqueue.PriAhead)
 		}
 		if a.cfg.GifHiEnabled {
 			for _, p := range videos {
 				if ctx.Err() != nil {
 					return
 				}
-				if a.pool.Request(p, genqueue.KindGif, gifBucket, a.cfg.GifMaxFramesHi, genqueue.PriAhead) && !sleep(20*time.Millisecond) {
-					return
-				}
+				a.pool.RequestWait(ctx, p, genqueue.KindGif, gifBucket, a.cfg.GifMaxFramesHi, genqueue.PriAhead)
 			}
 		}
 		logger.Event("bgcache_done", logger.F("phase", "thumbs_and_gifs"))
-
-		// Phase 3: pre-encode the kitty animation bundles at the live
-		// grid geometry so browsing never triggers an encode. KittyAnim
-		// is probe-and-schedule: a nil return means the encode is queued
-		// (or the gif isn't on disk yet), so we poll in rounds until
-		// every bundle is cached. Zoom changes are picked up naturally —
-		// each round re-reads the geometry atomics.
-		warm := videos
-		const warmCap = 200 // bounded by the anim LRU; beyond it warming would just churn
-		if len(warm) > warmCap {
-			logger.Event("bgcache_anim_warm_truncated",
-				logger.F("videos", len(videos)),
-				logger.F("warmed", warmCap),
-			)
-			warm = warm[:warmCap]
-		}
-		// warmOne makes sure one (video, frames) pair is fully cached at
-		// the current geometry: request the gif file if it's not on disk
-		// yet (a zoom change means a new bucket), then probe KittyAnim,
-		// which schedules the encode on a disk hit and returns the
-		// bundle once cached.
-		warmOne := func(p string, bucket, frames int, cc, cr uint32) bool {
-			if _, err := os.Stat(cache.GifPath(p, bucket, frames)); err != nil {
-				a.pool.Request(p, genqueue.KindGif, bucket, frames, genqueue.PriAhead)
-				return false
-			}
-			return a.pool.KittyAnim(p, bucket, frames, cc, cr, genqueue.PriAhead) != nil
-		}
-		for round := 0; round < 60; round++ {
-			bucket, cc, cr := geometry()
-			allDone := true
-			for _, p := range warm {
-				if !warmOne(p, bucket, a.cfg.GifMaxFrames, cc, cr) {
-					allDone = false
-				}
-				if a.cfg.GifHiEnabled && !warmOne(p, bucket, a.cfg.GifMaxFramesHi, cc, cr) {
-					allDone = false
-				}
-				if !sleep(2 * time.Millisecond) {
-					return
-				}
-			}
-			if allDone {
-				logger.Event("bgcache_anim_warm_done",
-					logger.F("videos", len(warm)),
-					logger.F("bucket", bucket),
-					logger.F("rounds", round+1),
-				)
-				return
-			}
-			if !sleep(2 * time.Second) {
-				return
-			}
-		}
-		logger.Warn("bgcache_anim_warm_timeout", logger.F("videos", len(warm)))
 	}()
 }
 

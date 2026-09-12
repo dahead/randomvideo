@@ -10,29 +10,35 @@ import (
 	"testing"
 )
 
-// TestEncodeKittyAnimFrames verifies the per-frame escape bundle: each
-// frame is a complete a=T transmission with the same image id, and
-// the delays line up with the input gif. Replaces the older
-// TestEncodeKittyAnim — that one tested the now-removed terminal-side
-// animation control (a=a), which ghostty doesn't actually honour.
-// The renderer now drives frame switches client-side.
-func TestEncodeKittyAnimFrames(t *testing.T) {
+// TestEncodeAnimTiles verifies the per-frame bundle: each frame is a
+// complete transmit-only (a=t) payload under the same image id, in RGB
+// (f=24), and the delays line up with the input gif. Frames are
+// transmit-only so the renderer can place them itself — that is what
+// keeps a running animation displayable after a zoom without a
+// re-encode.
+func TestEncodeAnimTiles(t *testing.T) {
 	g := newSyntheticGIF()
 	frames, delays := ComposeFrames(g)
 	if len(frames) != 3 {
 		t.Fatalf("ComposeFrames: got %d frames, want 3", len(frames))
 	}
 
-	a, err := EncodeKittyAnimFrames(frames, delays, 4242, 10, 5)
+	a, err := EncodeAnimTiles(frames, delays, 4242, 80, 80)
 	if err != nil {
-		t.Fatalf("EncodeKittyAnimFrames: %v", err)
+		t.Fatalf("EncodeAnimTiles: %v", err)
+	}
+	if a.PxW != 4 || a.PxH != 4 {
+		t.Errorf("bundle pixel size = %dx%d, want 4x4 (never upscale)", a.PxW, a.PxH)
 	}
 	if len(a.Frames) != 3 || len(a.Delays) != 3 {
 		t.Fatalf("got %d frames %d delays", len(a.Frames), len(a.Delays))
 	}
 	for i, fr := range a.Frames {
-		if !strings.Contains(fr, "a=T,") {
-			t.Errorf("frame %d missing a=T marker", i)
+		if !strings.Contains(fr, "a=t,") {
+			t.Errorf("frame %d missing a=t transmit marker", i)
+		}
+		if !strings.Contains(fr, "f=24,") {
+			t.Errorf("frame %d not transmitted as RGB (f=24)", i)
 		}
 		if !strings.Contains(fr, "i=4242") {
 			t.Errorf("frame %d missing shared image id i=4242", i)
@@ -41,7 +47,10 @@ func TestEncodeKittyAnimFrames(t *testing.T) {
 			t.Errorf("frame %d has terminal-side animate command — should be client-driven", i)
 		}
 		if strings.Contains(fr, "a=f,") {
-			t.Errorf("frame %d uses a=f; should be a=T (replace in place)", i)
+			t.Errorf("frame %d uses a=f; should be a=t (replace in place)", i)
+		}
+		if strings.Contains(fr, "c=") || strings.Contains(fr, "r=") {
+			t.Errorf("frame %d bakes in a cell box; placement must supply it", i)
 		}
 	}
 }
@@ -99,7 +108,7 @@ func newSyntheticGIF() *gif.GIF {
 func TestEncoderHasNoLooseBytes(t *testing.T) {
 	g := newSyntheticGIF()
 	frames, delays := ComposeFrames(g)
-	a, err := EncodeKittyAnimFrames(frames, delays, 1, 4, 2)
+	a, err := EncodeAnimTiles(frames, delays, 1, 4, 2)
 	if err != nil {
 		t.Fatal(err)
 	}

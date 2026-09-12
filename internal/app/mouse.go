@@ -17,6 +17,12 @@ func (a *App) handleMouse(e term.MouseEvent) {
 }
 
 func (a *App) wheelUp() {
+	if a.mode == modeOverlay {
+		if a.overlayScroll > 0 {
+			a.overlayScroll--
+		}
+		return
+	}
 	if a.mode == modeList {
 		if a.cursor > 0 {
 			a.cursor--
@@ -39,6 +45,12 @@ func (a *App) wheelUp() {
 }
 
 func (a *App) wheelDown() {
+	if a.mode == modeOverlay {
+		// The renderer clamps to the real maximum, which depends on
+		// the card height it just computed.
+		a.overlayScroll++
+		return
+	}
 	if a.mode == modeList {
 		if a.cursor < len(a.files)-1 {
 			a.cursor++

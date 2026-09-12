@@ -19,6 +19,7 @@ package genqueue
 
 import (
 	"container/list"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -64,16 +65,44 @@ const (
 )
 
 const (
-	ffmpegMaxWorkers = 8
-	encodeMaxWorkers = 4
-	// encCacheCap is the LRU bound for already-encoded kitty escape
-	// strings (per (path, bucket, cellCols, cellRows) tuple). With
-	// only the viewport + look-ahead generating encode jobs this
-	// upper bound never gets close — 512 is comfortable for two full
-	// pages of 4-column scroll plus zoom changes. Each entry is
-	// ~100-300 KB so the LRU caps at ~150 MB worst case.
-	encCacheCap = 512
-	queueCap    = 512
+	// Worker ceilings. ffmpeg jobs are a mix of seek, decode and
+	// scale — partly I/O-bound, partly single-threaded CPU — so
+	// oversubscribing the core count pays off on a cold directory,
+	// which is the case the user waits on. The encode stage is pure
+	// CPU (scale + deflate) and gets half the cores.
+	ffmpegMaxWorkers = 16
+	encodeMaxWorkers = 8
+
+	// tileCacheCap bounds the LRU of encoded stills. Tiles are now
+	// pre-scaled to the cell box before compression (~0.2-0.4 MB of
+	// base64 each instead of the ~2.4 MB a full 640x960 thumbnail
+	// used to cost), so 512 entries cap the cache at roughly 150 MB
+	// while covering many pages worth of scrolling and zooming.
+	tileCacheCap = 512
+
+	// animCacheCap is deliberately small: one bundle holds every
+	// frame of a GIF preview, so a 10-frame entry is ~1.5 MB. Only
+	// the cursor cell ever animates, so a handful of recently
+	// visited videos is all the cache needs to make a back-and-forth
+	// instant.
+	animCacheCap = 64
+
+	// tileAnyCap bounds the "last encoding per source path" index
+	// that backs the never-black fallback. Entries are pointers to
+	// strings the LRU may already have evicted, so this is what keeps
+	// a previously-drawn cell displayable after a zoom or a modal.
+	tileAnyCap = 4096
+
+	queueCap = 8192
+)
+
+// Tile quality ranks returned by BestTile, ordered so the renderer can
+// compare them numerically and only ever upgrade a cell.
+const (
+	QNone  = 0 // nothing available
+	QStale = 1 // an encoding from another geometry/bucket — correct picture, wrong size
+	QSub   = 2 // fast first-paint bucket at the current geometry
+	QOpt   = 3 // display-quality bucket at the current geometry
 )
 
 // Pool dedups + throttles asynchronous thumbnail/GIF generation and the
@@ -100,9 +129,24 @@ type Pool struct {
 
 	tileMu  sync.Mutex
 	tileLRU *lruCache
+	// tileAny remembers the most recent encoding per SOURCE path,
+	// independent of bucket and cell box. It is the guarantee behind
+	// "a computed thumbnail is never black again": after a zoom, a
+	// page flip or a modal round-trip the renderer can always
+	// re-transmit this and let the terminal scale it, while the
+	// correctly-sized encode is still being produced.
+	tileAny      map[string]*TileEnc
+	tileAnyOrder []string
 
 	animMu  sync.Mutex
 	animLRU *lruCache
+
+	// Terminal cell size in pixels, published by the app once the
+	// terminal has been queried. Encoders turn a cell box into the
+	// pixel box they scale to. Defaults to a conventional 8x16 cell
+	// so a pool created before detection still produces sane tiles.
+	cellPxW atomic.Int32
+	cellPxH atomic.Int32
 
 	// Live counters for the UI activity indicators. Split per-stage AND
 	// per-kind so the LEDs can distinguish "all thumbnails done, gifs
@@ -122,7 +166,7 @@ type Pool struct {
 	// background-cache goroutine wait until the user's viewport
 	// (PriVisible) is fully done before flooding the queue with
 	// directory-wide gif generation.
-	gifFFViewInflight  atomic.Int32 // KindGif + PriVisible
+	gifFFViewInflight   atomic.Int32 // KindGif + PriVisible
 	animEncViewInflight atomic.Int32 // anim encode + PriVisible
 
 	// Per-source completion sets. The thumb LED needs to answer "do
@@ -131,10 +175,10 @@ type Pool struct {
 	// "how many ffmpeg jobs finished". Maps store source paths
 	// already covered; the matching atomic counters give an O(1)
 	// readout for the LEDs.
-	thumbSrcSeen   sync.Map // source path → struct{}
-	gifSrcSeen     sync.Map
-	thumbSrcCount  atomic.Int64
-	gifSrcCount    atomic.Int64
+	thumbSrcSeen  sync.Map // source path → struct{}
+	gifSrcSeen    sync.Map
+	thumbSrcCount atomic.Int64
+	gifSrcCount   atomic.Int64
 
 	// Per-operation completion sets for the progress counters: unique
 	// source paths covered by each concrete pipeline operation. The
@@ -370,22 +414,31 @@ type inflightVal struct {
 // is sitting in the cache and the next render must actually emit images
 // even if the layout key did not change.
 func New(cfg config.AppConfig, onFFReady, onEncReady func()) *Pool {
-	n := runtime.NumCPU() * cfg.MaxCPUPercent / 100
-	ff := clamp(n, 1, ffmpegMaxWorkers)
-	en := clamp(n, 1, encodeMaxWorkers)
+	// Pool size follows the machine, not cfg.MaxCPUPercent: the
+	// percentage now paces only the directory walk. Thumbnail
+	// generation is the thing the user is actively waiting for, so it
+	// gets the whole box.
+	ncpu := runtime.NumCPU()
+	ff := clamp(ncpu, 2, ffmpegMaxWorkers)
+	en := clamp(ncpu/2, 2, encodeMaxWorkers)
 	logger.Event("pool_init",
 		logger.F("ffmpeg_workers", ff),
 		logger.F("encode_workers", en),
+		logger.F("num_cpu", ncpu),
 		logger.F("queue_cap", queueCap),
-		logger.F("cache_cap", encCacheCap),
+		logger.F("tile_cache_cap", tileCacheCap),
+		logger.F("anim_cache_cap", animCacheCap),
 	)
 	p := &Pool{
 		cfg:        cfg,
 		onFFReady:  onFFReady,
 		onEncReady: onEncReady,
-		tileLRU:    newLRU(encCacheCap),
-		animLRU:    newLRU(encCacheCap),
+		tileLRU:    newLRU(tileCacheCap),
+		animLRU:    newLRU(animCacheCap),
+		tileAny:    make(map[string]*TileEnc, tileAnyCap),
 	}
+	p.cellPxW.Store(8)
+	p.cellPxH.Store(16)
 	for i := range p.ffQ {
 		p.ffQ[i] = make(chan ffJob, queueCap)
 	}
@@ -609,6 +662,24 @@ func (p *Pool) runFF(j ffJob) {
 // as coverage for SrcProgress, otherwise a restart on a fully cached
 // directory would show the progress counters stuck at 0 forever.
 func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) bool {
+	return p.request(nil, path, kind, bucket, frames, pri)
+}
+
+// RequestWait behaves like Request but, instead of dropping the job
+// when its priority queue is full, blocks until there is room (or ctx
+// is cancelled). The directory-wide warm pass uses this: it wants every
+// file in the directory covered exactly once, and used to pace itself
+// with fixed sleeps to avoid the drop — 5 ms per file, i.e. 20 seconds
+// of pure sleeping for a 4000-file directory before the first
+// background thumbnail was even requested. Back-pressure does the same
+// job without the wait.
+func (p *Pool) RequestWait(ctx context.Context, path string, kind Kind, bucket, frames, pri int) bool {
+	return p.request(ctx, path, kind, bucket, frames, pri)
+}
+
+// request is the shared implementation. A non-nil ctx switches the
+// queue push from "drop when full" to "block until there is room".
+func (p *Pool) request(ctx context.Context, path string, kind Kind, bucket, frames, pri int) bool {
 	if path == "" || bucket <= 0 {
 		return false
 	}
@@ -655,15 +726,14 @@ func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) bool {
 			p.gifFFViewInflight.Add(1)
 		}
 		j := ffJob{path: path, kind: kind, bucket: bucket, frames: frames, pri: pri, generation: gen, inflightKey: key}
-		select {
-		case p.ffQ[ffQueueIdx(kind, pri)] <- j:
+		if p.pushFF(ctx, ffQueueIdx(kind, pri), j) {
 			logger.Event("ff_promoted",
 				logger.F("kind", int(kind)),
 				logger.F("path", path),
 				logger.F("from_pri", oldPri),
 				logger.F("to_pri", pri),
 			)
-		default:
+		} else {
 			// New high-pri queue is full; revert generation so the
 			// stale low-pri job (which carries oldGen) is still
 			// recognised as live and runs to completion. Pri stays
@@ -688,12 +758,10 @@ func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) bool {
 	}
 
 	j := ffJob{path: path, kind: kind, bucket: bucket, frames: frames, pri: pri, generation: gen, inflightKey: key}
-	select {
-	case p.ffQ[ffQueueIdx(kind, pri)] <- j:
-	default:
-		// Queue full: drop the request. Renderer will re-issue on the
-		// next frame. Without this drop a busy scan could deadlock the
-		// scheduler on a full channel.
+	if !p.pushFF(ctx, ffQueueIdx(kind, pri), j) {
+		// Queue full (or ctx cancelled): drop the request. The renderer
+		// re-issues visible cells on the next frame; the background
+		// pass uses RequestWait and therefore never lands here.
 		p.inflight.Delete(key)
 		p.inflightCount.Add(-1)
 		if kind == KindGif {
@@ -706,6 +774,26 @@ func (p *Pool) Request(path string, kind Kind, bucket, frames, pri int) bool {
 		}
 	}
 	return true
+}
+
+// pushFF enqueues j into ffQ[idx]. With ctx == nil the push is
+// non-blocking (drop when full); with a ctx it blocks until the queue
+// has room or the context is cancelled.
+func (p *Pool) pushFF(ctx context.Context, idx int, j ffJob) bool {
+	if ctx == nil {
+		select {
+		case p.ffQ[idx] <- j:
+			return true
+		default:
+			return false
+		}
+	}
+	select {
+	case p.ffQ[idx] <- j:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // tileKey + animKey index the encoded-string LRUs. cellCols/cellRows are
@@ -726,13 +814,72 @@ type animKey struct {
 	cellRows uint32
 }
 
-// TileEnc is a fully encoded, transmit-once kitty tile: the a=t escape
-// that uploads the pixels under ID, ready to pair with hd.KittyPlace.
-// The renderer transmits it at most once per (quality, bucket) and
-// re-places by ID on every later draw.
+// TileEnc is a fully encoded kitty tile: the a=t escape that uploads
+// the pixels under ID, plus the pixel size the payload actually has
+// after pre-scaling. The renderer emits Transmit and then a placement
+// derived from PxW/PxH, so tiles keep their aspect ratio.
+//
+// Transmitting on every draw (rather than placing by id alone) is
+// deliberate: terminals are free to drop image data that has no
+// placement — ghostty does — and a cell that goes black because the
+// terminal forgot our pixels is the one failure mode this project does
+// not tolerate. A pre-scaled tile is small enough that re-sending it is
+// cheaper than the bookkeeping needed to avoid it.
 type TileEnc struct {
 	ID       uint32
 	Transmit string
+	PxW      int
+	PxH      int
+}
+
+// SetCellPixels publishes the terminal's character cell size so the
+// encoders know how many pixels a cell box is worth.
+func (p *Pool) SetCellPixels(w, h int) {
+	if w > 0 {
+		p.cellPxW.Store(int32(w))
+	}
+	if h > 0 {
+		p.cellPxH.Store(int32(h))
+	}
+}
+
+// pixelBox converts a cell box into the pixel box a tile is scaled to.
+func (p *Pool) pixelBox(cellCols, cellRows uint32) (int, int) {
+	return int(cellCols) * int(p.cellPxW.Load()), int(cellRows) * int(p.cellPxH.Load())
+}
+
+// BestTile is the renderer's single entry point for "what can I show
+// for this file right now?". It returns the best available encoding
+// plus its quality rank and schedules whatever is missing:
+//
+//	QOpt   — display-quality bucket, encoded for exactly this cell box
+//	QSub   — fast first-paint bucket at this cell box
+//	QStale — an older encoding of the same file (other bucket or cell
+//	         box); the picture is right, the terminal scales it
+//	QNone  — nothing has ever been encoded for this file
+//
+// The QStale rung is what makes a zoom or a modal round-trip free of
+// black cells: the moment a file has been encoded once, something
+// showable exists forever after.
+func (p *Pool) BestTile(path string, bucket, subBucket int, cellCols, cellRows uint32, pri int) (*TileEnc, int) {
+	if path == "" || cellCols == 0 || cellRows == 0 {
+		return nil, QNone
+	}
+	if t := p.KittyTile(path, bucket, cellCols, cellRows, pri); t != nil {
+		return t, QOpt
+	}
+	if subBucket > 0 && subBucket != bucket {
+		if t := p.KittyTile(path, subBucket, cellCols, cellRows, pri); t != nil {
+			return t, QSub
+		}
+	}
+	p.tileMu.Lock()
+	t := p.tileAny[path]
+	p.tileMu.Unlock()
+	if t != nil {
+		return t, QStale
+	}
+	return nil, QNone
 }
 
 // KittyIDFor exposes the stable kitty image id the pool derives for a
@@ -766,6 +913,28 @@ func (p *Pool) KittyTile(path string, bucket int, cellCols, cellRows uint32, pri
 	}
 	p.scheduleTileEncode(path, thumbPath, key, pri)
 	return nil
+}
+
+// noteTileAny records enc as the newest encoding for srcPath and trims
+// the index when it outgrows its cap.
+func (p *Pool) noteTileAny(srcPath string, enc *TileEnc) {
+	if _, exists := p.tileAny[srcPath]; !exists {
+		p.tileAnyOrder = append(p.tileAnyOrder, srcPath)
+	}
+	p.tileAny[srcPath] = enc
+	if len(p.tileAnyOrder) <= tileAnyCap {
+		return
+	}
+	// Drop the oldest eighth in one sweep so the compaction cost is
+	// amortised across many inserts.
+	drop := tileAnyCap / 8
+	for _, old := range p.tileAnyOrder[:drop] {
+		if p.tileAny[old] == nil {
+			continue
+		}
+		delete(p.tileAny, old)
+	}
+	p.tileAnyOrder = append([]string(nil), p.tileAnyOrder[drop:]...)
 }
 
 func (p *Pool) scheduleTileEncode(srcPath, thumbPath string, key tileKey, pri int) {
@@ -1012,7 +1181,8 @@ func (p *Pool) runEncode(j encJob) {
 			return
 		}
 		id := gifKittyID(j.srcPath)
-		anim, err := hd.EncodeKittyAnimFrames(frames, delays, id, j.animK.cellCols, j.animK.cellRows)
+		boxW, boxH := p.pixelBox(j.animK.cellCols, j.animK.cellRows)
+		anim, err := hd.EncodeAnimTiles(frames, delays, id, boxW, boxH)
 		if err != nil {
 			p.encodeFailed.Add(1)
 			logger.Error("kitty anim encode", err, logger.F("path", j.fsPath))
@@ -1042,14 +1212,17 @@ func (p *Pool) runEncode(j encJob) {
 		// instead of being stacked on top. That kills the
 		// thumbnail-goes-black-while-gif-loads flicker.
 		id := gifKittyID(j.srcPath)
-		enc, err := hd.EncodeKittyTransmit(img, id)
+		boxW, boxH := p.pixelBox(j.tileK.cellCols, j.tileK.cellRows)
+		tile, err := hd.EncodeTile(img, id, boxW, boxH)
 		if err != nil {
 			p.encodeFailed.Add(1)
 			logger.Error("kitty tile encode", err, logger.F("path", j.fsPath))
 			return
 		}
+		enc := &TileEnc{ID: id, Transmit: tile.Transmit, PxW: tile.PxW, PxH: tile.PxH}
 		p.tileMu.Lock()
-		p.tileLRU.put(j.tileK, &TileEnc{ID: id, Transmit: enc})
+		p.tileLRU.put(j.tileK, enc)
+		p.noteTileAny(j.srcPath, enc)
 		p.tileMu.Unlock()
 	}
 	if j.isAnim {

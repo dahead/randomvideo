@@ -47,27 +47,28 @@ const (
 
 // reservedBottomRows is the number of rows the renderer reserves at the
 // bottom of the screen across all browse modes:
-//   row a.rows     — blank (was identity strip; identity removed,
-//                    LED indicators in top-right carry the state)
-//   row a.rows-1   — error message (when present)
-//   row a.rows-2   — footer hint (listFooterHint)
-//   row a.rows-3   — blank spacer (visual breathing room)
-//   row a.rows-4   — activity strip (dim grey "what's running")
+//
+//	row a.rows     — blank (was identity strip; identity removed,
+//	                 LED indicators in top-right carry the state)
+//	row a.rows-1   — error message (when present)
+//	row a.rows-2   — footer hint (listFooterHint)
+//	row a.rows-3   — blank spacer (visual breathing room)
+//	row a.rows-4   — activity strip (dim grey "what's running")
 const reservedBottomRows = 5
 
-// Progressive image-quality ladder. The renderer always emits the
-// best available level for a cell; the per-cell loop only upgrades,
-// never downgrades, so a user looking at a sub-bucket thumbnail
-// smoothly transitions to the optimal tile and finally to the
-// animated gif as workers catch up — without flickering between
-// levels.
+// Progressive image-quality ladder. The renderer always emits the best
+// available level for a cell and only ever upgrades, so a cell goes
+// stale picture → fast still → display still → animation as workers
+// catch up, and never flickers back down. The first four ranks are the
+// pool's, so a BestTile result can be compared directly against what a
+// cell already shows.
 const (
-	qNone     = 0
-	qFallback = 1 // any cached escape (possibly mis-sized) — survives resize gap
-	qTileSub  = 2 // small bucket still (fast first paint)
-	qTileOpt  = 3 // optimal bucket still (display-quality)
-	qAnimLo   = 4 // 5-frame gif (visible-fast, drains Q1 first)
-	qAnimHi   = 5 // 10-frame gif (visible-smooth upgrade)
+	qNone    = genqueue.QNone  // nothing encoded for this file yet
+	qStale   = genqueue.QStale // an encoding from another zoom level
+	qTileSub = genqueue.QSub   // fast first-paint bucket at this geometry
+	qTileOpt = genqueue.QOpt   // display-quality bucket at this geometry
+	qAnimLo  = 4               // 5-frame gif
+	qAnimHi  = 5               // 10-frame gif
 )
 
 // Style helpers. accent/accentB use yellow (primary); the *2 family uses
@@ -109,7 +110,7 @@ const colRed = "\x1b[38;5;196m"
 //   - red    = nothing has happened yet for this stage
 //   - yellow = at least one job is queued or running RIGHT NOW
 //   - green  = no jobs queued or running AND at least one job has
-//              completed successfully → safe to call "done"
+//     completed successfully → safe to call "done"
 func (a *App) indicatorStrip() string {
 	scanCol := colRed
 	if a.loading {
@@ -156,7 +157,7 @@ func (a *App) indicatorStrip() string {
 // gone entirely — completed pipelines take up no screen space.
 func (a *App) activityLine() string {
 	if a.loading {
-		return dimStyle(fmt.Sprintf("indexing  %s  %d found", a.rootPath, len(a.files)))
+		return dimStyle(fmt.Sprintf("indexing  %s  %d found", a.rootPath, a.scanFound()))
 	}
 	if a.pool == nil || len(a.allFiles) == 0 {
 		return ""
@@ -274,17 +275,14 @@ func (a *App) render() {
 	if fullClear {
 		b.WriteString(term.MoveTo(1, 1))
 		b.WriteString(term.ClearScreen)
-		// Kitty placements outlive ClearScreen on a real terminal; wipe
-		// them too whenever we do a full reset, to avoid stale tiles
-		// bleeding through on the next layout. The image DATA stays
-		// resident (d=a, not d=A) so the next grid paint re-places it
-		// without re-uploading a single pixel — unless a real flush was
-		// requested (directory switch), where the old images can never
-		// be shown again and the terminal's memory should be freed.
+		// Kitty placements outlive ClearScreen on a real terminal, so
+		// wipe them whenever we do a full reset — otherwise stale tiles
+		// bleed through the new layout. A directory switch additionally
+		// frees the image data (d=A): those pixels can never be shown
+		// again, and the terminal's memory should not hold them.
 		if a.inlineHDEnabled() {
 			if a.pendingImageFlush {
 				b.WriteString(hd.KittyDeleteAll())
-				a.sentImages = nil
 			} else {
 				b.WriteString(hd.KittyDeletePlacements())
 			}
@@ -372,7 +370,7 @@ func (a *App) renderSearch(b *strings.Builder) {
 	// thumbnails sit on top of the modal card. Placements only (d=a):
 	// the pixel data stays resident so leaving the modal re-places the
 	// grid instantly.
-	if a.inlineHDEnabled() {
+	if a.inlineHDEnabled() && a.emittedLayout != "" {
 		b.WriteString(hd.KittyDeletePlacements())
 		a.emittedLayout = ""
 		a.emittedCells = nil
@@ -380,11 +378,10 @@ func (a *App) renderSearch(b *strings.Builder) {
 	}
 	a.renderBackdrop(b)
 
-	hint := hk("ENTR") + dimStyle(" search   ") +
+	hint := hk("ENTR") + dimStyle(" apply   ") +
+		hk("ESC") + dimStyle(" cancel   ") +
 		hk("F3") + dimStyle(" dir   ") +
-		hk("F7") + dimStyle(" history   ") +
-		hk("F1") + dimStyle(" help   ") +
-		hk("ESC") + dimStyle(" quit")
+		hk("F7") + dimStyle(" history")
 
 	inner := a.cardInnerWidth()
 	input := renderInputLine(a.searchInput, a.searchCursorPos, inner-1)
@@ -405,7 +402,7 @@ func (a *App) renderList(b *strings.Builder) {
 		section("sort"), dimStyle(" ")+cyanS(sortLabel(a.sortMode)),
 	)
 	if a.loading {
-		header += "  " + scanPulse(len(a.files))
+		header += "  " + scanPulse(a.scanFound())
 	}
 	a.writeLineReserveRight(b, 1, header, indicatorReservedCols)
 	a.writeLineAt(b, 2, section("source")+" "+dimStyle(a.rootPath))
@@ -440,19 +437,19 @@ func (a *App) renderList(b *strings.Builder) {
 	}
 }
 
-// listFooterHint shows only the minimum set of hotkeys; the full table
-// is one keypress away via F1 (overlay) so we don't crowd the UI.
+// listFooterHint shows the handful of keys worth having on screen; the
+// full table is one keypress away via ? (overlay) so we don't crowd the
+// UI with it.
 func listFooterHint() string {
-	return hk("ENTR") + dimStyle(":open  ") +
-		hk("F1") + dimStyle(":overlay  ") +
-		hk("F3") + dimStyle(":dir  ") +
-		hk("F4") + dimStyle(":filter  ") +
-		hk("F7") + dimStyle(":history  ") +
-		hk("F12") + dimStyle("/") + hk("F2") + dimStyle(":zoom-/+  ") +
-		hk("S+L/R") + dimStyle(":cols  ") +
-		hk("S+U/D") + dimStyle(":rows  ") +
-		hk("TAB") + dimStyle(":grid  ") +
-		hk("^C") + dimStyle(":quit")
+	return hk("?") + dimStyle(":help  ") +
+		hk("ENTR") + dimStyle(":open  ") +
+		hk("/") + dimStyle(":filter  ") +
+		hk("c") + dimStyle(":dir  ") +
+		hk("+") + dimStyle("/") + hk("-") + dimStyle(":zoom  ") +
+		hk("[ ]") + dimStyle(":cols  ") +
+		hk("{ }") + dimStyle(":rows  ") +
+		hk("TAB") + dimStyle(":view  ") +
+		hk("q") + dimStyle(":quit")
 }
 
 func (a *App) renderGrid(b *strings.Builder) {
@@ -561,100 +558,217 @@ func (a *App) gridDiag(cellCols, cellRows uint32, bucket, startRow, rows int) {
 	)
 }
 
-// renderGridHD draws the grid with inline kitty graphics. Each cell shows a
-// thumbnail above its filename label; cells are sized so the grid fits the
-// current terminal viewport, and the thumbnail bucket is picked from the
-// terminal's per-cell pixel size so images stay sharp without wasting cache.
-func (a *App) renderGridHD(b *strings.Builder) {
-	a.writeGridHeader(b)
+// gridGeom is the resolved grid geometry for the current terminal size
+// and zoom level. Both the renderer and the cursor-paging code in
+// keys.go derive from this single function, so "which cells are on
+// screen" can never disagree between them.
+//
+// A cell is laid out as:
+//
+//	row 0            frame row   — top border of the selected cell, else blank
+//	rows 1..imgRows  image band  — the thumbnail, centred, aspect preserved
+//	last row         label row   — filename; bottom border of the selected cell
+//
+// Columns 0 and cellW-1 are the cell's margins: the selected cell's
+// side bars live there, so the frame never overlaps the image (kitty
+// draws images above text, which would swallow any border underneath).
+type gridGeom struct {
+	cellW    int // full cell width in terminal columns
+	cellRowH int // full cell height in terminal rows
+	imgCols  int // image band width in columns
+	imgRows  int // image band height in rows
+	rows     int // number of cell rows on screen
+	startY   int // screen row of the first cell row
+}
 
-	const labelRows = 1
-	const gapRows = 1
+const gridStartY = 4
 
-	cellW := a.cols / a.gridCols
-	if cellW < 6 {
-		cellW = 6
+func (a *App) gridGeometry() gridGeom {
+	cols := a.gridCols
+	if cols < 1 {
+		cols = 1
 	}
-
-	// Cell height is driven by gridRows directly: divide the available
-	// vertical space by the requested row count. At gridRows=1 the
-	// single image takes the full viewport height.
-	availableRows := a.rows - 3 - reservedBottomRows
-	if availableRows < 3 {
-		availableRows = 3
+	cellW := a.cols / cols
+	if cellW < 8 {
+		cellW = 8
 	}
-	cellRowH := availableRows / a.gridRows
-	if cellRowH < 3 { // need at least 1 image row + label + gap
-		cellRowH = 3
+	avail := a.rows - 3 - reservedBottomRows
+	if avail < 4 {
+		avail = 4
 	}
-	imgRows := cellRowH - labelRows - gapRows
-	if imgRows < 1 {
-		imgRows = 1
+	gr := a.gridRows
+	if gr < 1 {
+		gr = 1
 	}
-
-	rows := availableRows / cellRowH
+	cellRowH := avail / gr
+	if cellRowH < 4 { // frame row + 2 image rows + label row
+		cellRowH = 4
+	}
+	rows := avail / cellRowH
 	if rows < 1 {
 		rows = 1
 	}
-	if rows > a.gridRows {
-		rows = a.gridRows
+	if rows > gr {
+		rows = gr
 	}
+	return gridGeom{
+		cellW:    cellW,
+		cellRowH: cellRowH,
+		imgCols:  cellW - 2,
+		imgRows:  cellRowH - 2,
+		rows:     rows,
+		startY:   gridStartY,
+	}
+}
 
+// noteFirstTile emits a single first_tile event with the delay between
+// app start and the first thumbnail actually reaching the terminal.
+// This is the project's headline metric, so it is a stable log event:
+// grep first_tile in /tmp/randomvideo.log to see what a directory
+// costs to open.
+func (a *App) noteFirstTile(q int) {
+	if a.firstTileLogged || a.startedAt.IsZero() {
+		return
+	}
+	a.firstTileLogged = true
+	logger.Event("first_tile",
+		logger.F("ms", time.Since(a.startedAt).Milliseconds()),
+		logger.F("quality", q),
+		logger.F("files", len(a.files)),
+		logger.F("from_cache", q >= genqueue.QSub),
+	)
+}
+
+func ceilDiv(a, b int) int {
+	if b <= 0 {
+		return a
+	}
+	return (a + b - 1) / b
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// placePixels transmits one image payload and places it centred in the
+// cell's image band, preserving aspect ratio.
+//
+// The pixel size of the payload (pxW/pxH) decides the placement extent:
+// a tile encoded for exactly this cell box fills it, while a leftover
+// encoding from another zoom level is fitted into the box instead of
+// being stretched to it. That's what lets a cell keep showing the right
+// picture — slightly soft, never black — until the correctly sized
+// encode lands.
+func (a *App) placePixels(b *strings.Builder, transmit string, id uint32, pxW, pxH, cellX, cellY int, g gridGeom) {
+	boxW, boxH := g.imgCols*a.cellPxW, g.imgRows*a.cellPxH
+	fw, fh := hd.FitBox(pxW, pxH, boxW, boxH)
+	cols := clampInt(ceilDiv(fw, a.cellPxW), 1, g.imgCols)
+	rows := clampInt(ceilDiv(fh, a.cellPxH), 1, g.imgRows)
+	x := cellX + 1 + (g.imgCols-cols)/2
+	y := cellY + 1 + (g.imgRows-rows)/2
+	// Drop the id's previous image and placements first. Successive
+	// draws of a cell can shrink its extent (a stale wide encoding
+	// replaced by a correctly fitted one), and a lingering placement of
+	// the larger predecessor would show as a sliver around the new
+	// tile. Twenty bytes to make each cell paint self-contained.
+	b.WriteString(hd.KittyDeleteImage(id))
+	b.WriteString(term.MoveTo(y, x))
+	b.WriteString(transmit)
+	b.WriteString(hd.KittyPlace(id, uint32(cols), uint32(rows)))
+}
+
+// drawCellChrome paints everything about a cell that is text: the frame
+// row, the two margin columns and the label row. The selected cell gets
+// a closed accent box whose bottom edge carries the filename; every
+// other cell gets blanks in the same positions, which is what erases
+// the frame when the cursor moves away.
+func (a *App) drawCellChrome(b *strings.Builder, cellX, cellY int, g gridGeom, title string, selected bool) {
+	w := g.cellW
+	if selected {
+		b.WriteString(term.MoveTo(cellY, cellX))
+		b.WriteString(accent("┌" + strings.Repeat("─", w-2) + "┐"))
+		for r := 1; r <= g.imgRows; r++ {
+			b.WriteString(term.MoveTo(cellY+r, cellX))
+			b.WriteString(accent("│"))
+			b.WriteString(term.MoveTo(cellY+r, cellX+w-1))
+			b.WriteString(accent("│"))
+		}
+		// Bottom edge with the filename inlined: └─ name ────┘
+		name := term.Truncate(title, w-5)
+		fill := w - 5 - term.VisibleWidth(name)
+		if fill < 0 {
+			fill = 0
+		}
+		b.WriteString(term.MoveTo(cellY+g.cellRowH-1, cellX))
+		b.WriteString(accentB("└─ " + name + " " + strings.Repeat("─", fill) + "┘"))
+		return
+	}
+	b.WriteString(term.MoveTo(cellY, cellX))
+	b.WriteString(strings.Repeat(" ", w))
+	for r := 1; r <= g.imgRows; r++ {
+		b.WriteString(term.MoveTo(cellY+r, cellX))
+		b.WriteString(" ")
+		b.WriteString(term.MoveTo(cellY+r, cellX+w-1))
+		b.WriteString(" ")
+	}
+	label := " " + term.Truncate(title, w-2)
+	b.WriteString(term.MoveTo(cellY+g.cellRowH-1, cellX))
+	b.WriteString(dimStyle(term.PadRight(label, w)))
+}
+
+// renderGridHD draws the grid with inline kitty graphics.
+//
+// The invariant this function exists to uphold: a file whose thumbnail
+// has been encoded once is never drawn as a black cell again. Every
+// visible cell asks the pool for the best encoding it has (see
+// genqueue.BestTile) and draws it immediately; better encodings replace
+// it in place on later frames via the shared, path-derived kitty image
+// id. Nothing waits for the "right" size, and nothing is suppressed
+// while a scan is still running.
+func (a *App) renderGridHD(b *strings.Builder) {
+	a.writeGridHeader(b)
+
+	g := a.gridGeometry()
 	totalRows := (len(a.files) + a.gridCols - 1) / a.gridCols
 
 	// Page-aligned scroll: startRow snaps to the top of whichever page
-	// contains the cursor. Inside a page the cursor moves freely
-	// without scrolling — cursor-up/down only changes startRow when it
-	// would leave the page (handled by handleGridNav). Effect: no
-	// per-cell shifting, no row-by-row flicker, just clean page flips.
-	pageRows := rows
-	if pageRows < 1 {
-		pageRows = 1
-	}
+	// contains the cursor, so the visible image set only changes on a
+	// page flip — never on an intra-page cursor move.
 	cursorRow := a.cursor / a.gridCols
-	pageIdx := cursorRow / pageRows
-	startRow := pageIdx * pageRows
-	if startRow+pageRows > totalRows {
-		startRow = totalRows - pageRows
-		if startRow < 0 {
-			startRow = 0
-		}
+	pageIdx := cursorRow / g.rows
+	startRow := pageIdx * g.rows
+	if startRow+g.rows > totalRows {
+		startRow = totalRows - g.rows
+	}
+	if startRow < 0 {
+		startRow = 0
 	}
 
-	bucket := config.PickThumbBucket((cellW - 1) * a.cellPxW)
-	// Publish the live grid geometry for the background anim warm pass,
-	// which encodes bundles at whatever bucket / cell box is on screen.
+	bucket := config.PickThumbBucket(g.imgCols * a.cellPxW)
+	subBucket := a.cfg.FirstPreviewW
+	// Publish live geometry for the background warm pass.
 	a.geomBucket.Store(int32(bucket))
-	a.geomCC.Store(int32(cellW - 1))
-	a.geomCR.Store(int32(imgRows))
-	a.gridDiag(uint32(cellW-1), uint32(imgRows), bucket, startRow, rows)
-	a.scheduleVisibleAndAhead(startRow, rows, totalRows, bucket, cellW-1, imgRows)
+	a.geomCC.Store(int32(g.imgCols))
+	a.geomCR.Store(int32(g.imgRows))
+	a.gridDiag(uint32(g.imgCols), uint32(g.imgRows), bucket, startRow, g.rows)
+	a.scheduleVisibleAndAhead(startRow, g.rows, totalRows, bucket, g.imgCols, g.imgRows)
 
-	// During a scan we still suppress images entirely — labels are
-	// cheap to write and image transmission would compete with the
-	// pool's cache phase for terminal bandwidth.
-	if a.loading {
-		a.emittedLayout = ""
-		a.emittedCells = nil
-		a.animState = nil
-	}
-
-	// layoutKey identifies the visible-cell geometry (window, grid
-	// shape, source-file ordering). When it changes the user effectively
-	// has a new screen: we wipe kitty images and start a fresh
-	// per-cell emit log so every visible cell paints once.
-	//
-	// Critically, an encoder completion (imgReadySeq bump) does NOT
-	// invalidate the layout. Newly cached tiles are picked up by the
-	// per-cell loop below — they appear without disturbing already-
-	// drawn cells. That's what removes the flicker.
-	layoutKey := fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d|%d",
-		a.filesVersion, startRow, rows, a.gridCols, cellW, imgRows, cellRowH, a.cols, bucket)
+	// layoutKey identifies the visible-cell geometry. When it changes
+	// the user effectively has a new screen: placements are wiped and
+	// the per-cell emit log starts fresh, so every visible cell paints
+	// once. An encoder completion does NOT invalidate the layout —
+	// newly cached tiles are picked up by the per-cell loop below and
+	// replace their cell in place, which is what keeps the grid free
+	// of flicker.
+	layoutKey := fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d",
+		a.filesVersion, startRow, g.rows, a.gridCols, g.cellW, g.cellRowH, a.cols, bucket)
 	if a.emittedLayout != layoutKey {
-		// Placements only (d=a): the terminal keeps every transmitted
-		// image resident, so the per-cell loop below re-places already-
-		// uploaded tiles with ~30-byte commands. A page flip or filter
-		// change re-uploads nothing.
 		if a.inlineHDEnabled() && a.emittedLayout != "" {
 			b.WriteString(hd.KittyDeletePlacements())
 		}
@@ -665,25 +779,20 @@ func (a *App) renderGridHD(b *strings.Builder) {
 			logger.F("rows", a.rows),
 			logger.F("grid_cols", a.gridCols),
 			logger.F("grid_rows", a.gridRows),
-			logger.F("cell_w", cellW),
-			logger.F("cell_row_h", cellRowH),
+			logger.F("cell_w", g.cellW),
+			logger.F("cell_row_h", g.cellRowH),
 		)
 		a.emittedLayout = layoutKey
-		a.emittedCells = make(map[int]int, rows*a.gridCols)
+		a.emittedCells = make(map[int]int, g.rows*a.gridCols)
 		a.animState = nil
 	}
-	// A bump on imgReadySeq doesn't trigger a wipe — we just consume it
-	// so the seen counter tracks; freshly cached cells are emitted by
-	// the per-cell loop on this same frame.
 	a.imgReadySeen = a.imgReadySeq.Load()
 
 	// Single-cursor animation policy: only the cell under the cursor
-	// runs a gif. When the cursor moves off a cell we tear down its
-	// animation state and force a re-emit at static-tile quality so
-	// the per-path kitty image-id is overwritten with a still frame.
-	// Without the emittedCells reset the renderer would see "current
-	// quality is qAnimLo/Hi, no upgrade available, do nothing" and
-	// the last anim frame would freeze on screen indefinitely.
+	// runs a gif. When the cursor leaves a cell we tear down its
+	// animation state and drop its emitted quality, so the next frame
+	// re-draws it as a still — the animation's last frame lives under
+	// the same image id and would otherwise freeze on screen.
 	if a.lastCursor != a.cursor {
 		if a.animState != nil {
 			delete(a.animState, a.lastCursor)
@@ -695,170 +804,93 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	}
 
 	now := time.Now()
-	startY := 4
-	for r := 0; r < rows; r++ {
+	for r := 0; r < g.rows; r++ {
 		rowIdx := startRow + r
-		if rowIdx >= totalRows {
-			break
-		}
 		for c := 0; c < a.gridCols; c++ {
 			idx := rowIdx*a.gridCols + c
+			cellX := c*g.cellW + 1
+			cellY := g.startY + r*g.cellRowH
 			if idx >= len(a.files) {
-				break
+				// Past the end of the list: blank the whole cell so a
+				// shrinking file set leaves nothing behind.
+				for row := 0; row < g.cellRowH; row++ {
+					b.WriteString(term.MoveTo(cellY+row, cellX))
+					b.WriteString(strings.Repeat(" ", g.cellW))
+				}
+				continue
 			}
 			f := a.files[idx]
-			cellX := c*cellW + 1
-			cellY := startY + r*cellRowH
+			current := a.emittedCells[idx]
+			cc, cr := uint32(g.imgCols), uint32(g.imgRows)
 
-			// Progressive emit ladder. Find the highest-quality cached
-			// representation for this file and emit it only if it's
-			// strictly better than what the cell already shows — except
-			// for animation, where we always check whether the next gif
-			// frame is due to be swapped in.
-			//
-			//   qAnim    = optimal-bucket animation (client-side cycled)
-			//   qTileOpt = optimal-bucket still
-			//   qTileSub = small-bucket still
-			//
-			// The kitty image-id is derived from the source path for
-			// every layer, so each upgrade replaces the previous
-			// transmission in place — no flicker, no black gap. Animation
-			// frame switches reuse that same id: emitting the next a=T
-			// payload replaces the displayed frame in place.
-			//
-			// Every cell drawn here is by definition inside the viewport,
-			// so all encode-on-miss requests MUST use PriVisible — that
-			// puts them in Q0/Q1 of the encoder pool, ahead of every
-			// look-ahead and background encode. With PriAhead they ended
-			// up in Q3 behind ~4000 background gif encodes and the user
-			// never saw the viewport animation.
-			if !a.loading {
-				current := a.emittedCells[idx]
-				cc, cr := uint32(cellW-1), uint32(imgRows)
-
-				// Single-cursor animation: the gif probe only runs for
-				// the cell the user is currently focused on. Every
-				// other visible cell stays as a static tile, even if
-				// its gif happens to be cached — emitting 16 parallel
-				// gifs costs ~30 fps × 16 cells of TTY bandwidth and
-				// burned the user's CPU for no real benefit. Two-stage
-				// hi/lo ladder still applies for the cursor cell:
-				// prefer hi (smoother) when cached, fall back to lo,
-				// schedule the missing one in scheduleVisibleAndAhead.
-				var anim *hd.AnimFrames
-				animQ := qAnimLo
-				isCursor := idx == a.cursor
-				if isCursor && a.cfg.GifEnabled && a.isVideo(f.Path) {
-					if a.cfg.GifHiEnabled {
-						if hi := a.pool.KittyAnim(f.Path, bucket, a.cfg.GifMaxFramesHi, cc, cr, genqueue.PriVisible); hi != nil {
-							anim = hi
-							animQ = qAnimHi
-						}
-					}
-					if anim == nil {
-						anim = a.pool.KittyAnim(f.Path, bucket, a.cfg.GifMaxFrames, cc, cr, genqueue.PriVisible)
+			// Animation layer for the cursor cell only. Emitting gifs
+			// for every visible cell costs ~30 fps × N cells of TTY
+			// bandwidth for movement nobody is looking at.
+			var anim *hd.AnimFrames
+			animQ := qAnimLo
+			if idx == a.cursor && a.cfg.GifEnabled && a.isVideo(f.Path) {
+				if a.cfg.GifHiEnabled {
+					if hi := a.pool.KittyAnim(f.Path, bucket, a.cfg.GifMaxFramesHi, cc, cr, genqueue.PriVisible); hi != nil {
+						anim, animQ = hi, qAnimHi
 					}
 				}
-
-				if anim != nil && len(anim.Frames) > 0 {
-					if a.animState == nil {
-						a.animState = make(map[int]*animPlay)
-					}
-					st := a.animState[idx]
-					if st == nil || st.bundle != anim {
-						upgraded := st != nil && st.bundle != nil && current == qAnimLo && animQ == qAnimHi
-						st = &animPlay{
-							bundle:     anim,
-							frameIdx:   0,
-							nextSwitch: now.Add(animDelay(anim, 0)),
-						}
-						a.animState[idx] = st
-						b.WriteString(term.MoveTo(cellY, cellX))
-						b.WriteString(anim.Frames[0])
-						a.emittedCells[idx] = animQ
-						a.noteSent(b, f.Path, animQ, bucket)
-						if upgraded && !a.animFirstUpgradeLogged {
-							a.animFirstUpgradeLogged = true
-							logger.Event("anim_first_upgrade",
-								logger.F("cell_idx", idx),
-								logger.F("frames_total", len(anim.Frames)),
-							)
-						}
-					} else if !now.Before(st.nextSwitch) {
-						st.frameIdx = (st.frameIdx + 1) % len(anim.Frames)
-						st.nextSwitch = now.Add(animDelay(anim, st.frameIdx))
-						b.WriteString(term.MoveTo(cellY, cellX))
-						b.WriteString(anim.Frames[st.frameIdx])
-						a.emittedCells[idx] = animQ
-						a.noteSent(b, f.Path, animQ, bucket)
-						if !a.animFirstSwitchLogged {
-							a.animFirstSwitchLogged = true
-							logger.Event("anim_first_switch",
-								logger.F("cell_idx", idx),
-								logger.F("frame_idx", st.frameIdx),
-								logger.F("frames_total", len(anim.Frames)),
-								logger.F("delay_ms", anim.Delays[st.frameIdx]),
-								logger.F("quality", animQ),
-							)
-						}
-					}
-				} else {
-					// No anim available — drop any stale animation
-					// state for this cell (e.g. cache eviction).
-					if a.animState != nil {
-						delete(a.animState, idx)
-					}
-					best := qNone
-					var bestEnc *genqueue.TileEnc
-					bestBucket := bucket
-					if enc := a.pool.KittyTile(f.Path, bucket, cc, cr, genqueue.PriVisible); enc != nil {
-						best, bestEnc = qTileOpt, enc
-					} else if enc := a.pool.KittyTile(f.Path, a.cfg.FirstPreviewW, cc, cr, genqueue.PriVisible); enc != nil {
-						best, bestEnc, bestBucket = qTileSub, enc, a.cfg.FirstPreviewW
-					}
-					if best > current && bestEnc != nil {
-						// Transmit the pixels only if the terminal does
-						// not already hold this exact (quality, bucket)
-						// for the path; otherwise a placement command
-						// alone re-shows it — that's the transmit-once
-						// fast path that makes page flips instant.
-						b.WriteString(term.MoveTo(cellY, cellX))
-						res, resident := a.sentImages[f.Path]
-						if !resident || res.q != best || res.bucket != bestBucket {
-							b.WriteString(bestEnc.Transmit)
-						}
-						b.WriteString(hd.KittyPlace(bestEnc.ID, cc, cr))
-						a.noteSent(b, f.Path, best, bestBucket)
-						a.emittedCells[idx] = best
-					} else if current < qFallback {
-						// Nothing encoded at the current geometry yet,
-						// but the terminal may still hold this path's
-						// pixels from an earlier bucket or quality
-						// (right after a zoom / resize). Re-placing
-						// that stale data scaled into the new cell box
-						// beats a black cell; the proper-sized encode
-						// that lands later upgrades it in place via
-						// the shared path-derived image id.
-						if _, resident := a.sentImages[f.Path]; resident {
-							b.WriteString(term.MoveTo(cellY, cellX))
-							b.WriteString(hd.KittyPlace(genqueue.KittyIDFor(f.Path), cc, cr))
-							a.emittedCells[idx] = qFallback
-						}
-					}
+				if anim == nil {
+					anim = a.pool.KittyAnim(f.Path, bucket, a.cfg.GifMaxFrames, cc, cr, genqueue.PriVisible)
 				}
 			}
 
-			// Labels are always rewritten — they're a single PadRight
-			// per cell and the cursor highlight has to stay in sync
-			// with arrow key navigation.
-			label := term.Truncate(f.Title, cellW-2)
-			label = " " + label
-			label = term.PadRight(label, cellW)
-			if idx == a.cursor {
-				label = accentB(label)
+			switch {
+			case anim != nil && len(anim.Frames) > 0:
+				if a.animState == nil {
+					a.animState = make(map[int]*animPlay)
+				}
+				st := a.animState[idx]
+				id := genqueue.KittyIDFor(f.Path)
+				switch {
+				case st == nil || st.bundle != anim:
+					upgraded := st != nil && st.bundle != nil && current == qAnimLo && animQ == qAnimHi
+					st = &animPlay{bundle: anim, frameIdx: 0, nextSwitch: now.Add(animDelay(anim, 0))}
+					a.animState[idx] = st
+					a.placePixels(b, anim.Frames[0], id, anim.PxW, anim.PxH, cellX, cellY, g)
+					a.emittedCells[idx] = animQ
+					if upgraded && !a.animFirstUpgradeLogged {
+						a.animFirstUpgradeLogged = true
+						logger.Event("anim_first_upgrade",
+							logger.F("cell_idx", idx),
+							logger.F("frames_total", len(anim.Frames)),
+						)
+					}
+				case !now.Before(st.nextSwitch):
+					st.frameIdx = (st.frameIdx + 1) % len(anim.Frames)
+					st.nextSwitch = now.Add(animDelay(anim, st.frameIdx))
+					a.placePixels(b, anim.Frames[st.frameIdx], id, anim.PxW, anim.PxH, cellX, cellY, g)
+					a.emittedCells[idx] = animQ
+					if !a.animFirstSwitchLogged {
+						a.animFirstSwitchLogged = true
+						logger.Event("anim_first_switch",
+							logger.F("cell_idx", idx),
+							logger.F("frame_idx", st.frameIdx),
+							logger.F("frames_total", len(anim.Frames)),
+							logger.F("delay_ms", anim.Delays[st.frameIdx]),
+							logger.F("quality", animQ),
+						)
+					}
+				}
+			default:
+				// No animation for this cell — drop any stale state
+				// (cache eviction, cursor moved, gifs switched off).
+				if a.animState != nil {
+					delete(a.animState, idx)
+				}
+				enc, q := a.pool.BestTile(f.Path, bucket, subBucket, cc, cr, genqueue.PriVisible)
+				if enc != nil && q > current {
+					a.placePixels(b, enc.Transmit, enc.ID, enc.PxW, enc.PxH, cellX, cellY, g)
+					a.emittedCells[idx] = q
+					a.noteFirstTile(q)
+				}
 			}
-			b.WriteString(term.MoveTo(cellY+imgRows, cellX))
-			b.WriteString(label)
+
+			a.drawCellChrome(b, cellX, cellY, g, f.Title, idx == a.cursor)
 		}
 	}
 
@@ -877,7 +909,7 @@ func (a *App) writeGridHeader(b *strings.Builder) {
 		header += "  " + dimStyle("kitty inline")
 	}
 	if a.loading {
-		header += "  " + scanPulse(len(a.files))
+		header += "  " + scanPulse(a.scanFound())
 	}
 	a.writeLineReserveRight(b, 1, header, indicatorReservedCols)
 	a.writeLineAt(b, 2, section("source")+" "+dimStyle(a.rootPath))
@@ -905,19 +937,19 @@ func scanPulse(count int) string {
 // scheduleVisibleAndAhead asks the generator pool for the work needed
 // to fill the current viewport at progressive quality:
 //
-//   1. Sub-bucket (240px) thumbnails for every visible cell at
-//      PriVisible — the "fast first paint" wave. These show up
-//      almost immediately so the screen isn't blank.
-//   2. Optimal-bucket thumbnails for visible cells at PriVisible —
-//      display-quality stills for the whole viewport. Drains after
-//      wave 1 inside Q0.
-//   3. Gif (lo + hi) for the cursor cell ONLY at PriVisible. Per
-//      the single-cursor animation policy, only the focused cell
-//      runs an animation; non-cursor visible cells stay as static
-//      tiles. Pre-warming gifs for cells the user might never look
-//      at would burn ffmpeg + tty bandwidth and reproduce the
-//      ~50% idle CPU we just fixed.
-//   4. Look-ahead range at PriAhead — thumbs only.
+//  1. Sub-bucket (240px) thumbnails for every visible cell at
+//     PriVisible — the "fast first paint" wave. These show up
+//     almost immediately so the screen isn't blank.
+//  2. Optimal-bucket thumbnails for visible cells at PriVisible —
+//     display-quality stills for the whole viewport. Drains after
+//     wave 1 inside Q0.
+//  3. Gif (lo + hi) for the cursor cell ONLY at PriVisible. Per
+//     the single-cursor animation policy, only the focused cell
+//     runs an animation; non-cursor visible cells stay as static
+//     tiles. Pre-warming gifs for cells the user might never look
+//     at would burn ffmpeg + tty bandwidth and reproduce the
+//     ~50% idle CPU we just fixed.
+//  4. Look-ahead range at PriAhead — thumbs only.
 //
 // Pool dedup means re-issuing every render is cheap.
 func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket, cellCols, cellRows int) {
@@ -1039,7 +1071,7 @@ func (a *App) renderHistory(b *strings.Builder) {
 	// Don't re-render the underlying browse view — kitty images would
 	// otherwise sit on top of the modal card. Placements only (d=a);
 	// data stays resident for an instant return to the grid.
-	if a.inlineHDEnabled() {
+	if a.inlineHDEnabled() && a.emittedLayout != "" {
 		b.WriteString(hd.KittyDeletePlacements())
 		a.emittedLayout = ""
 		a.emittedCells = nil
@@ -1048,10 +1080,10 @@ func (a *App) renderHistory(b *strings.Builder) {
 	a.renderBackdrop(b)
 
 	hint := hk("ENTR") + dimStyle(" open   ") +
-		hk("UP") + dimStyle("/") + hk("DN") + dimStyle(" navigate   ") +
+		hk("↑") + dimStyle("/") + hk("↓") + dimStyle(" navigate   ") +
 		hk("x") + dimStyle(" remove   ") +
 		hk("X") + dimStyle(" clear   ") +
-		hk("F3") + dimStyle(" new path   ") +
+		hk("c") + dimStyle(" new path   ") +
 		hk("ESC") + dimStyle(" back")
 
 	inner := a.cardInnerWidth()
@@ -1099,7 +1131,7 @@ func (a *App) renderDirInput(b *strings.Builder) {
 	// Hide kitty images first — same as renderSearch / renderHistory:
 	// otherwise the previous grid's thumbnails would obscure the
 	// modal card. Placements only; data stays resident.
-	if a.inlineHDEnabled() {
+	if a.inlineHDEnabled() && a.emittedLayout != "" {
 		b.WriteString(hd.KittyDeletePlacements())
 		a.emittedLayout = ""
 		a.emittedCells = nil
@@ -1248,14 +1280,17 @@ func (a *App) drawCenteredCard(b *strings.Builder, title string, lines []string,
 	b.WriteString(accent("╚") + accent(border) + accent("╝"))
 }
 
+// renderOverlay draws the scrollable shortcut card (F1 / ?).
+//
+// Kitty images live above the text layer, so the grid's thumbnails have
+// to be un-placed before the card is drawn or they would cover it. That
+// is safe here because the renderer re-transmits every visible tile
+// when the overlay closes — the pool still holds the encodings, so the
+// return costs one page of placements, not one ffmpeg run.
 func (a *App) renderOverlay(b *strings.Builder) {
-	// Don't re-render the underlying grid here: re-emitting the kitty
-	// images would push them on top of the overlay card (they live in
-	// kitty's image layer, above plain text). Hide placements and paint
-	// only a minimal backdrop so the card is the only thing visible.
-	if a.inlineHDEnabled() {
+	if a.inlineHDEnabled() && a.emittedLayout != "" {
 		b.WriteString(hd.KittyDeletePlacements())
-		// The next browse-mode render needs to re-place cells from
+		// The next browse-mode render must re-transmit every cell from
 		// scratch, so reset the per-cell tracking.
 		a.emittedLayout = ""
 		a.emittedCells = nil
@@ -1263,19 +1298,41 @@ func (a *App) renderOverlay(b *strings.Builder) {
 	}
 	a.renderBackdrop(b)
 
-	rows := shortcutTable()
-	cardW := 0
-	for _, r := range rows {
-		w := len(r[0]) + 4 + len(r[1]) + 4
-		if w > cardW {
-			cardW = w
-		}
-	}
-	if cardW > a.cols-4 {
-		cardW = a.cols - 4
-	}
-	cardH := len(rows) + 4
+	lines, keyW := shortcutLines()
 
+	// Card width: widest "key  description" row, clamped to the screen.
+	cardW := keyW + 4 + shortcutDescWidth() + 4
+	if cardW > a.cols-2 {
+		cardW = a.cols - 2
+	}
+	if cardW < 24 {
+		cardW = 24
+	}
+	innerW := cardW - 2
+
+	// Card height: title + separator + body + separator + footer +
+	// two borders. The body scrolls when the terminal is too short.
+	const chrome = 6
+	maxBody := a.rows - 2 - chrome
+	if maxBody < 3 {
+		maxBody = 3
+	}
+	body := len(lines)
+	if body > maxBody {
+		body = maxBody
+	}
+	maxScroll := len(lines) - body
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if a.overlayScroll > maxScroll {
+		a.overlayScroll = maxScroll
+	}
+	if a.overlayScroll < 0 {
+		a.overlayScroll = 0
+	}
+
+	cardH := body + chrome
 	startY := (a.rows - cardH) / 2
 	if startY < 1 {
 		startY = 1
@@ -1285,22 +1342,109 @@ func (a *App) renderOverlay(b *strings.Builder) {
 		startX = 1
 	}
 
-	border := accent(strings.Repeat("═", cardW-2))
+	border := accent(strings.Repeat("─", innerW))
+	bar := accent("│")
+	sep := accent("├") + border + accent("┤")
+
 	b.WriteString(term.MoveTo(startY, startX))
-	b.WriteString(accent("╔") + border + accent("╗"))
-	b.WriteString(term.MoveTo(startY+1, startX))
-	b.WriteString(accent("║") + " " + accentB("SHORTCUTS") + strings.Repeat(" ", cardW-3-len("SHORTCUTS")) + accent("║"))
-	for i, r := range rows {
-		b.WriteString(term.MoveTo(startY+2+i, startX))
-		line := fmt.Sprintf(" %s  %s", hk(r[0]), dimStyle(r[1]))
-		line = term.PadRight(line, cardW-2)
-		b.WriteString(accent("║") + line + accent("║"))
+	b.WriteString(accent("┌") + border + accent("┐"))
+
+	title := accentB("SHORTCUTS")
+	if maxScroll > 0 {
+		title += "  " + dimStyle(fmt.Sprintf("%d-%d/%d",
+			a.overlayScroll+1, a.overlayScroll+body, len(lines)))
 	}
-	b.WriteString(term.MoveTo(startY+cardH-2, startX))
-	b.WriteString(accent("║") + term.PadRight(" "+dimStyle("any key to close"), cardW-2) + accent("║"))
-	b.WriteString(term.MoveTo(startY+cardH-1, startX))
-	b.WriteString(accent("╚") + border + accent("╝"))
+	b.WriteString(term.MoveTo(startY+1, startX))
+	b.WriteString(bar + " " + term.PadRight(title, innerW-1) + bar)
+	b.WriteString(term.MoveTo(startY+2, startX))
+	b.WriteString(sep)
+
+	for i := 0; i < body; i++ {
+		line := lines[a.overlayScroll+i].render(keyW)
+		b.WriteString(term.MoveTo(startY+3+i, startX))
+		b.WriteString(bar + " " + term.PadRight(line, innerW-1) + bar)
+	}
+
+	b.WriteString(term.MoveTo(startY+3+body, startX))
+	b.WriteString(sep)
+
+	hint := dimStyle("any key closes")
+	if maxScroll > 0 {
+		hint = hk("↑") + dimStyle("/") + hk("↓") + dimStyle(" scroll   ") + hint
+	}
+	b.WriteString(term.MoveTo(startY+4+body, startX))
+	b.WriteString(bar + " " + term.PadRight(hint, innerW-1) + bar)
+
+	b.WriteString(term.MoveTo(startY+5+body, startX))
+	b.WriteString(accent("└") + border + accent("┘"))
 }
+
+// overlayLine is one row of the shortcut card: a group heading, a
+// binding, or a blank spacer.
+type overlayLine struct {
+	heading string
+	key     string
+	desc    string
+}
+
+func (l overlayLine) render(keyW int) string {
+	switch {
+	case l.heading != "":
+		return section(l.heading)
+	case l.key == "" && l.desc == "":
+		return ""
+	case l.key == "":
+		return dimStyle(l.desc)
+	}
+	return hk(l.key) + strings.Repeat(" ", keyW-len(l.key)+2) + dimStyle(l.desc)
+}
+
+// shortcutLines flattens the grouped binding table into card rows and
+// returns the width the key column needs.
+func shortcutLines() ([]overlayLine, int) {
+	groups := shortcutGroups()
+	keyW := 0
+	for _, g := range groups {
+		for _, r := range g.rows {
+			if len(r[0]) > keyW {
+				keyW = len(r[0])
+			}
+		}
+	}
+	var out []overlayLine
+	for i, g := range groups {
+		if i > 0 {
+			out = append(out, overlayLine{})
+		}
+		out = append(out, overlayLine{heading: g.title})
+		for _, r := range g.rows {
+			out = append(out, overlayLine{key: r[0], desc: r[1]})
+		}
+	}
+	out = append(out, overlayLine{})
+	out = append(out, overlayLine{heading: "legacy"})
+	out = append(out, overlayLine{desc: "F2/F12 zoom  F3 dir  F4 filter  F5 rescan"})
+	out = append(out, overlayLine{desc: "F6 gif  F7 history  F8 preview  F9 random"})
+	out = append(out, overlayLine{desc: "F10 shuffle  F11 sort  F1 this overlay"})
+	return out, keyW
+}
+
+// shortcutDescWidth is the widest description across all groups, used
+// to size the card.
+func shortcutDescWidth() int {
+	w := 0
+	for _, g := range shortcutGroups() {
+		for _, r := range g.rows {
+			if len(r[1]) > w {
+				w = len(r[1])
+			}
+		}
+	}
+	return w
+}
+
+// overlayScrollStep is how far PgUp/PgDn move inside the card.
+const overlayScrollStep = 8
 
 func (a *App) renderConfirmDelete(b *strings.Builder) {
 	if a.deletePermanent {
@@ -1322,11 +1466,9 @@ func (a *App) renderHDPreview(b *strings.Builder) {
 	// Drop any prior kitty image from the canvas; sixel/iTerm don't need
 	// this since their pixels live in or scroll with the cell buffer.
 	// This is a real data wipe (d=A) — the preview transmits large
-	// images each frame that must not accumulate — so the grid's
-	// residency tracking is void afterwards.
+	// images each frame that must not accumulate.
 	if a.hdProtocol == hd.ProtoKitty.String() {
 		b.WriteString(hd.KittyDeleteAll())
-		a.sentImages = nil
 	}
 	title := accentB("HD PREVIEW") + "  " + section("proto") + " " + cyanS(a.hdProtocol)
 	a.writeLineAt(b, 1, title)
@@ -1378,36 +1520,50 @@ func (a *App) emitImage(b *strings.Builder, img image.Image, cellCols, cellRows 
 	return hd.Render(b, img, proto, cellCols, cellRows)
 }
 
-func padKey(s string, n int) string {
-	if len(s) >= n {
-		return s
-	}
-	return s + strings.Repeat(" ", n-len(s))
+// shortcutGroup is one titled block of key bindings in the help card.
+type shortcutGroup struct {
+	title string
+	rows  [][2]string
 }
 
-func shortcutTable() [][2]string {
-	return [][2]string{
-		{"ENTR", "Open selected file"},
-		{"TAB", "Toggle list / grid view"},
-		{"DEL", "Move selected file to trash (with confirm)"},
-		{"S+DEL", "Permanently delete file (with confirm)"},
-		{"F1", "Toggle this overlay"},
-		{"F2", "Grid zoom OUT (smaller cells)"},
-		{"F3", "Open a different directory"},
-		{"F4", "Re-enter the filter prompt"},
-		{"/", "Re-enter the filter prompt (same as F4)"},
-		{"F5", "Rescan directory"},
-		{"F6", "Toggle GIF generation on / off"},
-		{"F7", "Show directory history"},
-		{"F8", "HD preview of selection"},
-		{"F9", "Open a random file"},
-		{"F10", "Shuffle file list"},
-		{"F11", "Cycle sort: name/modified asc/desc"},
-		{"F12", "Grid zoom IN (bigger cells)"},
-		{"S+L/R", "Decrease / increase grid columns"},
-		{"S+U/D", "Decrease / increase grid rows"},
-		{"ESC", "Back to filter / close modal"},
-		{"^C", "Quit (always works, even on a stuck UI)"},
+// shortcutGroups is the single source of truth for the key map: the
+// help overlay renders it, and README.md mirrors it. Bindings follow
+// the conventions a Linux TUI user already has in their fingers —
+// hjkl/arrows to move, g/G for ends, "/" to filter, q to quit — with
+// the old F-keys kept as aliases.
+func shortcutGroups() []shortcutGroup {
+	return []shortcutGroup{
+		{"navigate", [][2]string{
+			{"h j k l", "Move selection (also arrow keys)"},
+			{"PgUp PgDn", "Previous / next page"},
+			{"g G", "First / last file"},
+			{"ENTER o", "Open selected file"},
+			{"f", "Fullscreen HD preview"},
+		}},
+		{"view", [][2]string{
+			{"TAB", "Toggle grid / list view"},
+			{"+ -", "Zoom in / out (bigger / smaller cells)"},
+			{"[ ]", "Fewer / more columns"},
+			{"{ }", "Fewer / more rows"},
+			{"S+arrows", "Columns / rows (same as brackets)"},
+			{"a", "Toggle animated GIF previews"},
+		}},
+		{"directory", [][2]string{
+			{"/", "Filter the file list"},
+			{"c", "Open another directory"},
+			{"H", "Recent directories"},
+			{"r", "Rescan current directory"},
+			{"s", "Cycle sort: name / modified, asc / desc"},
+			{"z", "Shuffle the list"},
+			{"R", "Open a random file"},
+		}},
+		{"files", [][2]string{
+			{"x DEL", "Move to trash (with confirm)"},
+			{"X S+DEL", "Delete permanently (with confirm)"},
+		}},
+		{"app", [][2]string{
+			{"? F1", "Toggle this overlay"},
+			{"q ^C", "Quit (^C works even on a stuck UI)"},
+		}},
 	}
 }
-

@@ -44,15 +44,15 @@ func main() {
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usageBanner) }
 
 	var (
-		configPath    = flag.String("config", "", "use <path> instead of the default ~/.rv_cache/config.json")
-		clearHistory  = flag.Bool("clear-history", false, "delete the last-directory history (~/.rv_cache/last_dirs.json) and exit")
-		headless      = flag.Bool("headless", false, "run without TUI: scan and exit (for self-tests)")
-		replay        = flag.Bool("replay", false, "run TUI loop in replay mode: virtual TTY, scriptable keystrokes (--script <path>)")
-		scriptFile    = flag.String("script", "", "replay: path to script file (key/text/wait/quit commands)")
-		filterFlag    = flag.String("filter", "", "headless: filter substring applied during scan")
-		waitCache     = flag.Bool("wait-cache", false, "headless: also schedule encoder pool and wait until it drains")
-		hlTimeout     = flag.Duration("timeout", 5*time.Minute, "headless / replay: hard timeout")
-		hlVisible     = flag.Int("visible", 80, "headless: how many leading files to pre-cache when --wait-cache is set")
+		configPath   = flag.String("config", "", "use <path> instead of the default ~/.rv_cache/config.json")
+		clearHistory = flag.Bool("clear-history", false, "delete the last-directory history (~/.rv_cache/last_dirs.json) and exit")
+		headless     = flag.Bool("headless", false, "run without TUI: scan and exit (for self-tests)")
+		replay       = flag.Bool("replay", false, "run TUI loop in replay mode: virtual TTY, scriptable keystrokes (--script <path>)")
+		scriptFile   = flag.String("script", "", "replay: path to script file (key/text/wait/quit commands)")
+		filterFlag   = flag.String("filter", "", "headless: filter substring applied during scan")
+		waitCache    = flag.Bool("wait-cache", false, "headless: also schedule encoder pool and wait until it drains")
+		hlTimeout    = flag.Duration("timeout", 5*time.Minute, "headless / replay: hard timeout")
+		hlVisible    = flag.Int("visible", 80, "headless: how many leading files to pre-cache when --wait-cache is set")
 	)
 	flag.Parse()
 
