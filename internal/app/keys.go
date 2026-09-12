@@ -198,7 +198,7 @@ func (a *App) handleHistoryKey(e term.KeyEvent) bool {
 		}
 		a.mode = a.prevMode
 		return false
-	case "f3":
+	case "c", "f3":
 		a.mode = modeDirInput
 		a.dirInputValue = ""
 		a.dirInputCursor = 0
@@ -256,10 +256,10 @@ func (a *App) removeHistoryEntry() {
 
 func (a *App) handleConfirmDeleteKey(e term.KeyEvent) bool {
 	switch e.Key {
-	case "enter":
+	case "enter", "y", "Y":
 		a.performDelete()
 		return false
-	case "esc":
+	case "esc", "n", "N", "q":
 		a.deleteTarget = ""
 		a.deletePermanent = false
 		a.mode = a.prevMode
@@ -270,16 +270,19 @@ func (a *App) handleConfirmDeleteKey(e term.KeyEvent) bool {
 
 func (a *App) handleHDPreviewKey(e term.KeyEvent) bool {
 	switch e.Key {
-	case "esc", "f8", "enter":
+	// q closes the preview rather than the app: leaving a full-screen
+	// view is what the key means here, and quitting from it would be a
+	// surprise.
+	case "esc", "enter", "f", "f8", "q":
 		a.exitHDPreview()
 		return false
-	case "left":
+	case "left", "h":
 		if a.cursor > 0 {
 			a.cursor--
 			a.refreshHDPreview()
 		}
 		return false
-	case "right":
+	case "right", "l":
 		if a.cursor < len(a.files)-1 {
 			a.cursor++
 			a.refreshHDPreview()

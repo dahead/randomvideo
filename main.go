@@ -37,6 +37,7 @@ Config:
 
 Logs:
   NDJSON to /tmp/randomvideo.log (override via env RV_LOG).
+  Set RV_REPLAY_OUT=<file> to capture the replay harness's output.
   Inspect a session with: jq -c . /tmp/randomvideo.log
 `
 

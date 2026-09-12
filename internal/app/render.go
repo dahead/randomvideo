@@ -1463,8 +1463,8 @@ func (a *App) renderConfirmDelete(b *strings.Builder) {
 		a.writeLineAt(b, 6, errStyle("this cannot be undone"))
 	}
 	a.writeLineAt(b, 8,
-		hk("ENTR")+dimStyle(" confirm   ")+
-			hk("ESC")+dimStyle(" cancel"),
+		hk("ENTR")+dimStyle("/")+hk("y")+dimStyle(" confirm   ")+
+			hk("ESC")+dimStyle("/")+hk("n")+dimStyle(" cancel"),
 	)
 }
 
@@ -1486,7 +1486,7 @@ func (a *App) renderHDPreview(b *strings.Builder) {
 		a.writeLineAt(b, 4, errStyle(a.hdError))
 		a.writeLineAt(b, 6, dimStyle("open this directory in kitty, ghostty, wezterm, foot,"))
 		a.writeLineAt(b, 7, dimStyle("Konsole 25.04+, or any terminal with sixel support"))
-		a.writeLineAt(b, a.rows-2, hk("ESC")+dimStyle("/")+hk("F8")+dimStyle("/")+hk("ENTR")+dimStyle(" close"))
+		a.writeLineAt(b, a.rows-2, hk("ESC")+dimStyle("/")+hk("f")+dimStyle("/")+hk("q")+dimStyle(" close"))
 		return
 	}
 

@@ -104,6 +104,10 @@ F-key-only scheme is kept as aliases.
 
 `Esc` never quits — it only clears a filter or closes a modal.
 
+In the delete confirmation, `Enter`/`y` confirms and `Esc`/`n` cancels.
+In the fullscreen preview, `Esc`/`f`/`q` closes and `←`/`→` (or `h`/`l`)
+step through the list.
+
 The shortcut overlay (`?`) scrolls with the arrow keys, `j`/`k`,
 `PgUp`/`PgDn` and `g`/`G` when it is taller than the terminal; any
 other key closes it.
