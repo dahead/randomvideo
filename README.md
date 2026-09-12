@@ -170,7 +170,13 @@ image id.
    milliseconds even on a cold cache.
 3. **Optimal-bucket thumbnails** (picked from the cell's pixel size)
    upgrade the visible window once wave 1 drains.
-4. **Background-cache pass** (after `scan_done`):
+4. **Bucket derivation.** A thumbnail bucket that does not exist yet is
+   produced by rescaling a *larger* existing thumbnail of the same file
+   (one JPEG decode plus an area-average downscale) instead of seeking
+   and decoding the video again. A zoom change therefore costs tens of
+   milliseconds per file rather than hundreds, and never touches ffmpeg.
+   Logged as `thumb_derived`.
+5. **Background-cache pass** (after `scan_done`):
    - Phase 1: sub-bucket thumb for every file in the directory.
    - Phase 1b: display-quality thumb at the current zoom bucket for
      every file — page flips to never-visited pages never wait on
@@ -179,7 +185,7 @@ image id.
      `gif_enabled`.
    All in the look-ahead priority lane, so the visible window always
    wins. The pass uses back-pressure rather than pacing sleeps.
-5. **Animation upgrade** when the gif lands in cache, again sharing the
+6. **Animation upgrade** when the gif lands in cache, again sharing the
    kitty image id with the still — no black gap. Only the cell under
    the cursor animates.
 
@@ -225,7 +231,7 @@ defaults and forward-migrated when the binary upgrades.
 | `max_cpu_percent`    | 50      | scales the number of scan walkers (ffmpeg / encoder pools are sized from the core count) |
 | `grid_zoom`          | 6       | (legacy; cell height now driven by `gridRows`) |
 | `max_last_dirs`      | 10      | recent-directories history length              |
-| `first_preview_w`    | 240     | width of the fast first-paint thumbnail        |
+| `first_preview_w`    | 240     | width of the fast first-paint thumbnail — worth keeping small: on a cold cache the first tile appeared after 234 ms with this wave and 765 ms without it, because ffmpeg's scale filter dominates |
 | `gif_enabled`        | true    | toggles GIF preview generation entirely        |
 | `gif_max_frames`     | 5       | frames in the lo gif (fast first paint)        |
 | `gif_hi_enabled`     | true    | also generate a smoother hi gif as upgrade     |
@@ -257,7 +263,7 @@ grep -E "scan_done|hd_detect|loop_heartbeat" /tmp/randomvideo.log
 
 Lifecycle events: `app_start`, `hd_detect`, `scan_walk_start`,
 `scan_walk_done`, `scan_done`, `scan_done_received`, `first_tile`,
-`bgcache_start`, `bgcache_done`, `gif_generated`, `anim_encoded`,
+`bgcache_start`, `bgcache_done`, `thumb_derived`, `gif_generated`, `anim_encoded`,
 `loop_heartbeat`, `browse_key`, `resize_event`, `layout_change`,
 `app_exit_normal`, `app_exit_crash`.
 

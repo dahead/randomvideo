@@ -1,7 +1,6 @@
 package thumb
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -24,6 +23,11 @@ import (
 func Generate(filePath string, cfg config.AppConfig, bucketW int) (string, error) {
 	out := cache.ThumbnailPath(filePath, bucketW)
 	if _, err := os.Stat(out); err == nil {
+		return out, nil
+	}
+	// A larger bucket of the same file is a better source than the
+	// video: same frame, already decoded, one JPEG decode away.
+	if deriveFromLargerBucket(filePath, out, bucketW) {
 		return out, nil
 	}
 	if err := generateAt(filePath, out, strconv.Itoa(bucketW), cfg); err != nil {
@@ -57,22 +61,9 @@ func GenerateGif(filePath string, cfg config.AppConfig, bucketW, frames int) (st
 		return "", fmt.Errorf("not a video: %s", ext)
 	}
 
-	probe := exec.Command("ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", filePath)
-	probeOut, err := probe.Output()
+	duration, err := probeDuration(filePath)
 	if err != nil {
-		return "", fmt.Errorf("ffprobe failed: %w", err)
-	}
-	var pr struct {
-		Format struct {
-			Duration string `json:"duration"`
-		} `json:"format"`
-	}
-	if err := json.Unmarshal(probeOut, &pr); err != nil {
-		return "", fmt.Errorf("ffprobe parse failed: %w", err)
-	}
-	duration, err := strconv.ParseFloat(pr.Format.Duration, 64)
-	if err != nil {
-		return "", fmt.Errorf("duration parse failed: %w", err)
+		return "", err
 	}
 
 	if frames <= 0 {
@@ -186,22 +177,9 @@ func generateAt(filePath, outPath, scaleWidth string, cfg config.AppConfig) erro
 	var cmd *exec.Cmd
 	switch {
 	case videoExts[ext]:
-		probe := exec.Command("ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", filePath)
-		out, err := probe.Output()
+		duration, err := probeDuration(filePath)
 		if err != nil {
-			return fmt.Errorf("ffprobe failed: %w", err)
-		}
-		var result struct {
-			Format struct {
-				Duration string `json:"duration"`
-			} `json:"format"`
-		}
-		if err := json.Unmarshal(out, &result); err != nil {
-			return fmt.Errorf("ffprobe parse failed: %w", err)
-		}
-		duration, err := strconv.ParseFloat(result.Format.Duration, 64)
-		if err != nil {
-			return fmt.Errorf("duration parse failed: %w", err)
+			return err
 		}
 		ss := fmt.Sprintf("%.2f", duration*0.1)
 		cmd = exec.Command("ffmpeg", "-y", "-ss", ss, "-i", filePath,

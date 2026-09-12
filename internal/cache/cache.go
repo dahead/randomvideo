@@ -143,3 +143,27 @@ func evict(files []fileMeta, total, cap int64) {
 		}
 	}
 }
+
+// FindThumbSource looks for an already-generated thumbnail of filePath
+// that is at least wantW pixels wide, preferring the smallest such
+// bucket. Callers use it to produce a missing bucket by rescaling an
+// existing JPEG instead of seeking and decoding the source video again
+// — hundreds of milliseconds against a few tens.
+//
+// Returns the on-disk path and its bucket width.
+func FindThumbSource(filePath string, wantW int) (string, int, bool) {
+	best, bestW := "", 0
+	for _, b := range config.ThumbBuckets {
+		if b < wantW {
+			continue
+		}
+		p := ThumbnailPath(filePath, b)
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		if bestW == 0 || b < bestW {
+			best, bestW = p, b
+		}
+	}
+	return best, bestW, bestW != 0
+}

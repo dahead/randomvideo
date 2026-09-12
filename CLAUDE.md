@@ -62,7 +62,10 @@ points in `internal/app`: `Run` (TUI), `RunHeadless`, `RunReplay`.
   kitty animation frames. Terminal capability detection is protocol-based
   (send a 1×1 query image, wait for the reply), not env-var based.
 - **`internal/thumb`** — shells out to ffmpeg/ffprobe to produce JPEG stills
-  and GIF previews.
+  and GIF previews. A missing bucket is derived by rescaling a larger
+  existing thumbnail (`derive.go`) instead of re-decoding the video, and
+  durations are probed once per (path, size, mtime) rather than once per
+  bucket and gif stage.
 - **`internal/cache`** — disk cache in `~/.rv_cache/thumbs/`; file names are
   hashes of (filepath, bucket-width). `EnforceLimits` trims to the configured
   GB caps by oldest mtime. Safe to delete at any time.

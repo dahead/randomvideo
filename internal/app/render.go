@@ -1007,6 +1007,12 @@ func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket, 
 }
 
 // scheduleSub queues the small-bucket still for fast first paint.
+//
+// This wave looks redundant now that the encoder scales tiles from any
+// source bucket, but it is not: ffmpeg's cost is seek + decode + SCALE,
+// and scaling a 4K frame down to 960 px is expensive. Measured on a
+// cold cache over /home/dh/Videos, first_tile was 234 ms with this wave
+// and 765 ms with only the optimal bucket requested.
 func (a *App) scheduleSub(path string, subW int, cc, cr uint32) {
 	a.pool.Request(path, genqueue.KindThumb, subW, 0, genqueue.PriVisible)
 	_ = a.pool.KittyTile(path, subW, cc, cr, genqueue.PriVisible)
