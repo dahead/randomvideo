@@ -121,6 +121,9 @@ reopens the newest.
 Folder grouping (`d` / `D`) puts files of the scanned directory before or
 after its subdirectories; each subdirectory forms its own block, blocks
 are ordered by path, and the active sort applies inside every block.
+With `folder_separators` on (the default), every block starts on a new
+grid row with the folder name in the row's top border line, and the
+list shows a header line before each block.
 
 Creation time is the file system's birth time (statx); where the file
 system does not record one, the modification time is used. In the grid, files from a
@@ -278,6 +281,7 @@ defaults and forward-migrated when the binary upgrades.
 | `color_subdir_names` | false   | tint list-view names with their subdirectory's colour |
 | `random_pool`        | videos  | what `Space` draws from: `videos`, `images` or `all` |
 | `random_history_len` | 20      | random draws kept for `p` / `P` (session only) |
+| `folder_separators`  | true    | folder name separators between blocks while grouping (`d`/`D`) is on |
 | `startup_dir`        | picker  | start without a directory argument: `picker` (recent-directories list), `last` (most recent directory) or an absolute path |
 | `sort_mode`, `group_mode`, `view`, `grid_cols`, `grid_rows`, `show_footer` | – | view state, written by rv whenever a sort key, `d`/`D`, `Tab`, `+ - [ ] { }` or `i` change it |
 | `thumb_cache_gb`     | 2       | total .jpg cache cap (oldest mtime evicted)    |

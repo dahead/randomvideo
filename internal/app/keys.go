@@ -556,87 +556,74 @@ func (a *App) handleListNav(e term.KeyEvent) bool {
 // page flip, never on intra-page cursor moves, so there's no
 // re-emission flicker while navigating; (2) the renderer's
 // scroll-by-row centering work disappears.
+//
+// Positions are grid slots (layout.go), not file indexes: with folder
+// separators a block starts on a new row, and a move that lands on the
+// padding after a short row is settled onto a file.
 func (a *App) handleGridNav(e term.KeyEvent) bool {
 	if len(a.files) == 0 {
 		return false
 	}
-	page := a.gridPageStep() // cells per page
+	l := a.layout()
+	total := len(l.slots)
+	cols := l.key.cols
+	page := a.gridPageStep() // slots per page
 	if page <= 0 {
-		page = a.gridCols
+		page = cols
 	}
-	pageStart := (a.cursor / page) * page
-	pageEnd := pageStart + page
-	if pageEnd > len(a.files) {
-		pageEnd = len(a.files)
-	}
+	pos := l.cursorSlot(a.cursor)
+	pageStart := (pos / page) * page
+	pageEnd := min(pageStart+page, total)
+	forward := false
 
 	switch e.Key {
 	case "up":
-		if a.cursor-a.gridCols >= pageStart {
+		if pos-cols >= pageStart {
 			// Stay within page: just move up one row.
-			a.cursor -= a.gridCols
+			pos -= cols
 		} else if pageStart > 0 {
-			// Page-flip backward; land at the last row of the prev
-			// page in the same column when possible.
-			col := a.cursor % a.gridCols
-			prevStart := pageStart - page
-			if prevStart < 0 {
-				prevStart = 0
-			}
-			lastRowStart := pageStart - a.gridCols
-			if lastRowStart < prevStart {
-				lastRowStart = prevStart
-			}
-			a.cursor = lastRowStart + col
-			if a.cursor >= pageStart {
-				a.cursor = pageStart - 1
-			}
+			// Page-flip backward; land on the last row of the previous
+			// page in the same column.
+			pos = pageStart - cols + pos%cols
 		}
 	case "down":
-		if a.cursor+a.gridCols < pageEnd {
-			a.cursor += a.gridCols
-		} else if pageEnd < len(a.files) {
+		if pos+cols < pageEnd {
+			pos += cols
+		} else if pageEnd < total {
 			// Page-flip forward; same column on the first row of the
-			// next page (clamped to file count).
-			col := a.cursor % a.gridCols
-			next := pageEnd + col
-			if next >= len(a.files) {
-				next = len(a.files) - 1
-			}
-			a.cursor = next
+			// next page (clamped to the slot count).
+			pos = min(pageEnd+pos%cols, total-1)
 		}
 	case "left":
-		if a.cursor > pageStart {
-			a.cursor--
+		if pos > pageStart {
+			pos--
 		} else if pageStart > 0 {
-			a.cursor = pageStart - 1
+			pos = pageStart - 1
 		}
 	case "right":
-		if a.cursor+1 < pageEnd {
-			a.cursor++
-		} else if pageEnd < len(a.files) {
-			a.cursor = pageEnd
+		forward = true
+		if pos+1 < pageEnd {
+			pos++
+		} else if pageEnd < total {
+			pos = pageEnd
 		}
 	case "pgup":
 		if pageStart > 0 {
-			next := pageStart - page
-			if next < 0 {
-				next = 0
-			}
-			a.cursor = next
+			pos = max(pageStart-page, 0)
 		}
 	case "pgdn":
-		if pageEnd < len(a.files) {
-			a.cursor = pageEnd
+		forward = true
+		if pageEnd < total {
+			pos = pageEnd
 		}
 	case "home":
-		a.cursor = 0
+		pos = 0
 	case "end":
 		// Jump to the start of the last page so the cursor lands
 		// somewhere predictable (top-left of the final page).
-		last := len(a.files) - 1
-		a.cursor = (last / page) * page
+		pos = ((total - 1) / page) * page
 	}
+	a.cursor = l.slots[l.settle(pos, forward)]
 	return false
 }
 

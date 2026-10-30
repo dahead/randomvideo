@@ -409,10 +409,16 @@ func (a *App) renderList(b *strings.Builder) {
 
 	visible := a.listVisibleRows()
 	startRow := 4
+	l := a.layout()
 	for i := 0; i < visible; i++ {
-		idx := a.listOffset + i
-		if idx >= len(a.files) {
+		line := a.listOffset + i
+		if line >= len(l.lines) {
 			a.writeLineAt(b, startRow+i, "")
+			continue
+		}
+		idx := l.lines[line]
+		if idx == noFile {
+			a.writeLineAt(b, startRow+i, folderHeading(l.lineDir[line], a.cols-1))
 			continue
 		}
 		f := a.files[idx]
@@ -485,21 +491,29 @@ func (a *App) renderGridText(b *strings.Builder) {
 		cellW = 6
 	}
 
-	cursorRow := a.cursor / a.gridCols
-	totalRows := (len(a.files) + a.gridCols - 1) / a.gridCols
+	l := a.layout()
+	cursorRow := l.cursorSlot(a.cursor) / a.gridCols
+	totalRows := l.totalRows()
 	startRow := scrollStart(cursorRow, totalRows, rows)
 
 	startY := 4
 	for r := 0; r < rows; r++ {
 		rowIdx := startRow + r
+		// The line above each row carries the folder heading when a
+		// folder block starts there, and is blank otherwise.
+		heading := ""
+		if dir, ok := l.rowDir[rowIdx]; ok {
+			heading = " " + folderHeading(dir, a.cols-2)
+		}
+		a.writeLineAt(b, startY+r*rowH-1, heading)
 		if rowIdx >= totalRows {
 			a.writeLineAt(b, startY+r*rowH, "")
 			continue
 		}
 		var line strings.Builder
 		for c := 0; c < a.gridCols; c++ {
-			idx := rowIdx*a.gridCols + c
-			if idx >= len(a.files) {
+			idx := l.fileAt(rowIdx*a.gridCols + c)
+			if idx == noFile {
 				line.WriteString(strings.Repeat(" ", cellW))
 				continue
 			}
@@ -762,12 +776,13 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	a.writeGridHeader(b)
 
 	g := a.gridGeometry()
-	totalRows := (len(a.files) + a.gridCols - 1) / a.gridCols
+	l := a.layout()
+	totalRows := l.totalRows()
 
 	// Page-aligned scroll: startRow snaps to the top of whichever page
 	// contains the cursor, so the visible image set only changes on a
 	// page flip — never on an intra-page cursor move.
-	cursorRow := a.cursor / a.gridCols
+	cursorRow := l.cursorSlot(a.cursor) / a.gridCols
 	pageIdx := cursorRow / g.rows
 	startRow := pageIdx * g.rows
 	if startRow+g.rows > totalRows {
@@ -834,12 +849,13 @@ func (a *App) renderGridHD(b *strings.Builder) {
 	for r := 0; r < g.rows; r++ {
 		rowIdx := startRow + r
 		for c := 0; c < a.gridCols; c++ {
-			idx := rowIdx*a.gridCols + c
+			idx := l.fileAt(rowIdx*a.gridCols + c)
 			cellX := c*g.cellW + 1
 			cellY := g.startY + r*g.cellRowH
-			if idx >= len(a.files) {
-				// Past the end of the list: blank the whole cell so a
-				// shrinking file set leaves nothing behind.
+			if idx == noFile {
+				// Past the end of the list or row padding before a
+				// folder block: blank the whole cell so a shrinking
+				// file set leaves nothing behind.
 				for row := 0; row < g.cellRowH; row++ {
 					b.WriteString(term.MoveTo(cellY+row, cellX))
 					b.WriteString(strings.Repeat(" ", g.cellW))
@@ -919,6 +935,9 @@ func (a *App) renderGridHD(b *strings.Builder) {
 
 			a.drawCellChrome(b, cellX, cellY, g, f.Title, idx == a.cursor, a.isMarked(f.Path), subdirColor(f.Dir))
 		}
+		if dir, ok := l.rowDir[rowIdx]; ok {
+			a.drawRowHeading(b, dir, g.startY+r*g.cellRowH, g.cellW, rowIdx, l)
+		}
 	}
 
 	a.writeLineAt(b, a.rows-2, a.footerHint())
@@ -983,24 +1002,11 @@ func (a *App) scheduleVisibleAndAhead(startRow, visibleRows, totalRows, bucket, 
 	if a.pool == nil {
 		return
 	}
-	visStart := startRow * a.gridCols
-	visEnd := (startRow + visibleRows) * a.gridCols
-	if visStart < 0 {
-		visStart = 0
-	}
-	if visEnd > len(a.files) {
-		visEnd = len(a.files)
-	}
+	l := a.layout()
+	visStart, visEnd := l.filesInSlots(startRow*a.gridCols, (startRow+visibleRows)*a.gridCols)
 
 	rng := visibleRows * 2
-	ahdStart := (startRow - rng) * a.gridCols
-	ahdEnd := (startRow + visibleRows + rng) * a.gridCols
-	if ahdStart < 0 {
-		ahdStart = 0
-	}
-	if ahdEnd > len(a.files) {
-		ahdEnd = len(a.files)
-	}
+	ahdStart, ahdEnd := l.filesInSlots((startRow-rng)*a.gridCols, (startRow+visibleRows+rng)*a.gridCols)
 
 	cc := uint32(cellCols)
 	cr := uint32(cellRows)

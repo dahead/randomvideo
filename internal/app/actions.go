@@ -259,11 +259,20 @@ func (a *App) adjustListOffset() {
 	if visible <= 0 {
 		return
 	}
-	if a.cursor < a.listOffset {
-		a.listOffset = a.cursor
+	// Offsets are list lines (layout.go): with folder separators a
+	// header line precedes each block, and it is kept in view together
+	// with the first file of its block.
+	l := a.layout()
+	line := l.cursorLine(a.cursor)
+	top := line
+	if top > 0 && l.lines[top-1] == noFile {
+		top--
 	}
-	if a.cursor >= a.listOffset+visible {
-		a.listOffset = a.cursor - visible + 1
+	if top < a.listOffset {
+		a.listOffset = top
+	}
+	if line >= a.listOffset+visible {
+		a.listOffset = line - visible + 1
 	}
 	if a.listOffset < 0 {
 		a.listOffset = 0

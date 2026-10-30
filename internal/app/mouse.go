@@ -31,12 +31,7 @@ func (a *App) wheelUp() {
 		return
 	}
 	if a.mode == modeGrid {
-		switch {
-		case a.cursor >= a.gridCols:
-			a.cursor -= a.gridCols
-		case a.cursor > 0:
-			a.cursor--
-		}
+		a.handleGridNav(term.KeyEvent{Key: "up"})
 		return
 	}
 	if a.mode == modeHistory && a.historyCursor > 0 {
@@ -59,12 +54,7 @@ func (a *App) wheelDown() {
 		return
 	}
 	if a.mode == modeGrid {
-		switch {
-		case a.cursor+a.gridCols < len(a.files):
-			a.cursor += a.gridCols
-		case a.cursor < len(a.files)-1:
-			a.cursor++
-		}
+		a.handleGridNav(term.KeyEvent{Key: "down"})
 		return
 	}
 	if a.mode == modeHistory && a.historyCursor < len(a.historyDirs)-1 {

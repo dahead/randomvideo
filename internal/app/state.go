@@ -165,6 +165,9 @@ type App struct {
 	// decide whether to flush kitty images and start re-emitting cells.
 	filesVersion int
 
+	// viewLayout caches the grid slot / list line layout (layout.go).
+	viewLayout *viewLayout
+
 	// cellPxW/cellPxH are the terminal's character cell size in pixels,
 	// queried at startup. Used to translate cell-grid extents into the
 	// pixel target width that drives thumbnail bucket selection. Falls

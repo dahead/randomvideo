@@ -188,6 +188,11 @@ type AppConfig struct {
 	// (the most recent directory) or an absolute path.
 	StartupDir string `json:"startup_dir"`
 
+	// FolderSeparators starts every folder block on a new grid row with
+	// the folder name above it (and a header line in the list) while
+	// folder grouping is on.
+	FolderSeparators bool `json:"folder_separators"`
+
 	// Disk caches: total bytes for thumbnail / gif files in
 	// ~/.rv_cache/thumbs. When a cap is exceeded after a write, the
 	// oldest files (mtime) are evicted by cache.EnforceLimits. Set
@@ -269,6 +274,7 @@ func defaultConfig() AppConfig {
 		RandomPool:       DefaultRandomPool,
 		RandomHistoryLen: DefaultRandomHistoryLen,
 		StartupDir:       StartupPicker,
+		FolderSeparators: true,
 	}
 }
 
@@ -319,6 +325,9 @@ func Load() AppConfig {
 	}
 	if _, ok := raw["thumb_cache_gb"]; !ok {
 		cfg.ThumbCacheGB = DefaultThumbCacheGB
+	}
+	if _, ok := raw["folder_separators"]; !ok {
+		cfg.FolderSeparators = true
 	}
 	if _, ok := raw["gif_cache_gb"]; !ok {
 		cfg.GifCacheGB = DefaultGifCacheGB
@@ -381,6 +390,7 @@ func Load() AppConfig {
 		logger.F("random_pool", cfg.RandomPool),
 		logger.F("random_history_len", cfg.RandomHistoryLen),
 		logger.F("startup_dir", cfg.StartupDir),
+		logger.F("folder_separators", cfg.FolderSeparators),
 		logger.F("thumb_cache_gb", cfg.ThumbCacheGB),
 		logger.F("gif_cache_gb", cfg.GifCacheGB),
 		logger.F("video_extensions", cfg.VideoExtensions),

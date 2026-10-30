@@ -4,7 +4,7 @@ Decision ledger for the improvements agreed on 2026-10-30.
 
 ## Done
 
-Items 1–10, 12, 16 and 17 were built on 2026-10-30.
+Items 1–12, 16 and 17 were built on 2026-10-30.
 
 1. Footer key hint: `SPC:random` as first entry; hidden by default,
    toggled with `i`; persisted since item 7.
@@ -34,6 +34,10 @@ Items 1–10, 12, 16 and 17 were built on 2026-10-30.
    files together were dropped.
 10. Text-only grid: subdirectory file names in their folder colour;
     marks shown as in the image grid.
+11. Folder separators while grouping is on: each block starts on a new
+    grid row with the folder name in its top border line; the list
+    gets a header line per block. Config `folder_separators` (default
+    on).
 12. Help overlay: the `legacy` F-key block is gone (part of 16).
 16. Unified key scheme (see below).
 17. `startup_dir`: `picker` (default), `last` or a fixed path; used when
@@ -95,7 +99,6 @@ opens, Esc closes.
 
 ## Open
 
-11. Separator line with the folder name at the start of each group block.
 13. Negative `inflight_total` in `loop_heartbeat` — counter bug in
     `internal/genqueue`.
 14. `first_tile` benchmarks (cold / warm cache, large directory).
