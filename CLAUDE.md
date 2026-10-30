@@ -46,11 +46,18 @@ Single binary; `main.go` parses flags and dispatches to one of three entry
 points in `internal/app`: `Run` (TUI), `RunHeadless`, `RunReplay`.
 
 - **`internal/app`** — UI state machine and event loop. `state.go` holds the
-  central `App` state (modes: filter/browse/grid/modals), `keys.go` /
-  `mouse.go` translate input, `render.go` (the largest file) draws list and
-  grid views, `actions.go` performs file operations, `hd.go` the F8 HD
-  preview.
-- **`internal/genqueue`** — the heart of the pipeline. A two-stage worker
+  central `App` state (modes: filter/browse/grid/modals); `keymap.go` is
+  the single key → action table, `keys.go` dispatches it, `nav.go` moves
+  the cursor, `mouse.go` handles the wheel. Drawing: `render.go` (frame,
+  styles, status), `render_grid.go`, `render_list.go`, `render_modals.go`,
+  `overlay.go` (help), `layout.go` (grid slots / list lines incl. folder
+  separators), `schedule.go` (visible / look-ahead encode requests).
+  `app.go` runs the loop, `scanflow.go` scan + disk cache + background
+  pass, `actions.go` file operations, `random.go`, `marks.go`,
+  `prefs.go` (persisted view state), `hd.go` the fullscreen preview.
+- **`internal/genqueue`** — the heart of the pipeline (`genqueue.go` pool
+  and counters, `ffstage.go` ffmpeg stage, `encstage.go` kitty encode
+  stage, `lru.go`). A two-stage worker
   pool (ffmpeg stage → kitty-encode stage), each stage with four strict
   priority queues: visible stills > look-ahead stills > visible GIFs >
   look-ahead GIFs. Encoded kitty escape strings live in bounded LRU caches

@@ -4,7 +4,7 @@ Decision ledger for the improvements agreed on 2026-10-30.
 
 ## Done
 
-Items 1–14, 16 and 17 were built on 2026-10-30.
+Items 1–17 were built on 2026-10-30.
 
 1. Footer key hint: `SPC:random` as first entry; hidden by default,
    toggled with `i`; persisted since item 7.
@@ -48,6 +48,10 @@ Items 1–14, 16 and 17 were built on 2026-10-30.
     paging: old build min −20 / −17, fixed build min 0.
 14. `scripts/bench-first-tile.sh` measures first_tile on a cold and a
     warm cache; results in `docs/benchmarks.md`.
+15. Split the files over 600 lines (pure moves, verified line-identical):
+    render.go → render, render_grid, render_list, render_modals,
+    overlay, schedule; app.go → app, scanflow; keys.go → keys, nav;
+    genqueue.go → genqueue, ffstage, encstage, lru.
 16. Unified key scheme (see below).
 17. `startup_dir`: `picker` (default), `last` or a fixed path; used when
     rv starts without a directory argument.
@@ -108,5 +112,5 @@ opens, Esc closes.
 
 ## Open
 
-15. Split `render.go` (1575 LOC), `app.go` (705), `keys.go` (691)
-    below 600 LOC each.
+Nothing open.
+
