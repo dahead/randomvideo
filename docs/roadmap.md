@@ -112,5 +112,44 @@ opens, Esc closes.
 
 ## Open
 
-Nothing open.
+### 18. Themes (decided 2026-10-30, not built)
+
+- A theme sets six role colours and the subdirectory palette. JSON
+  fields, values `"#rrggbb"` (truecolor):
+
+  | Field | Today | Used for |
+  |---|---|---|
+  | `accent` | yellow | frames, selection, highlights |
+  | `secondary` | cyan | section headings, footer |
+  | `muted` | grey | hints, paths |
+  | `error` | magenta | errors, delete confirm |
+  | `done` | green | marks, status LED finished |
+  | `pending` | red | status LED not started |
+  | `folders` | 8 colours | subdirectory frames and names |
+
+- User themes: `~/.config/rv/themes/<name>.json`. A missing or invalid
+  field falls back to the `default` value, with a warning in the log.
+- Built-in themes exist only inside the binary, never as files:
+  `default` (today's colours), `catppuccin-mocha`, `gruvbox-dark`,
+  `nord`, `solarized-dark`.
+- A file and a built-in theme may share a name; both stay selectable.
+- Selection is persisted in `config.json` as `"theme": "<name>"` plus
+  `"theme_builtin": true|false`. No entry: built-in `default`.
+- Three ways to select, all persisted:
+  - `v` opens a popup listing all themes, built-ins marked `(INT)`.
+    Arrows select with live preview, Enter applies and saves, Esc
+    restores the previous theme.
+  - Editing `config.json`.
+  - `--theme <name>` (file) / `--builtin-theme <name>` (built-in). An
+    unknown name exits with an error that lists the available themes.
+
+### 19. XDG directories (decided 2026-10-30, not built)
+
+`~/.rv_cache` held config and cache together, so deleting the cache
+also deleted the config. Split:
+
+- `~/.config/rv/`: `config.json`, `last_dirs.json`, `themes/`.
+- `~/.cache/rv/`: thumbnails.
+
+No migration from `~/.rv_cache`; there are no users yet.
 
