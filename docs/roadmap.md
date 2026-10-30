@@ -4,7 +4,7 @@ Decision ledger for the improvements agreed on 2026-10-30.
 
 ## Done
 
-Items 1–5 and 16 were built on 2026-10-30.
+Items 1–7, 16 and 17 were built on 2026-10-30.
 
 1. Footer key hint: `SPC:random` as first entry; hidden by default,
    toggled with `i`; not persisted.
@@ -17,7 +17,13 @@ Items 1–5 and 16 were built on 2026-10-30.
    select, Enter opens), `P` reopens the last one. Length from config
    `random_history_len` (default 20); session only, not persisted.
 
+6. Filter: plain text matches file names; `//text` matches the
+   subdirectory path.
+7. Persist globally in config.json: sort, grouping, grid / list, grid
+   columns and rows, key hint line, GIF on/off. Saved on every change.
 16. Unified key scheme (see below).
+17. `startup_dir`: `picker` (default), `last` or a fixed path; used when
+    rv starts without a directory argument.
 
 ### Key scheme
 
@@ -70,8 +76,6 @@ opens, Esc closes.
 
 ## Open
 
-6. Filter `/` also matches the subdirectory path.
-7. Persist sort and grouping mode.
 8. Sort by file size and by video duration.
 9. Multi-select for delete / move.
 10. Folder colour in the text-only grid (`renderGridText`).

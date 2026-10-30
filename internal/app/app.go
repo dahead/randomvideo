@@ -113,6 +113,9 @@ func Run(rootPath string, cfg config.AppConfig) error {
 		logger.F("error", errStr(hdSt.detectErr)),
 	)
 
+	if rootPath == "" {
+		rootPath = resolveStartupDir(cfg)
+	}
 	a := &App{
 		cfg:       cfg,
 		rootPath:  rootPath,
@@ -129,6 +132,7 @@ func Run(rootPath string, cfg config.AppConfig) error {
 		sortMode:  sortNameAsc,
 		startedAt: time.Now(),
 	}
+	a.loadViewPrefs()
 	a.pool = genqueue.New(cfg, a.requestRedraw, a.imageReady)
 	a.pool.SetCellPixels(pxW, pxH)
 
@@ -142,7 +146,7 @@ func Run(rootPath string, cfg config.AppConfig) error {
 		// while the fresh scan runs, so tiles are on screen before the
 		// walk even finishes.
 		a.loadCachedFiles()
-		a.mode = modeGrid
+		a.mode = a.startBrowseMode()
 		a.startScan("")
 	} else if dirs := config.LoadLastDirs(); len(dirs) > 0 {
 		a.historyDirs = dirs

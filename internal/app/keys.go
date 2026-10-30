@@ -305,7 +305,11 @@ func (a *App) handleOverlayKey(e term.KeyEvent) bool {
 // is a modal input with its own handler — nothing types into the
 // browse view. Keys that map to no action are navigation keys.
 func (a *App) handleBrowseKey(e term.KeyEvent) bool {
-	switch browseKeys.lookup(e.Key) {
+	act := browseKeys.lookup(e.Key)
+	if persistedActions[act] {
+		defer a.saveViewPrefs()
+	}
+	switch act {
 	// --- app
 	case actQuit:
 		return true

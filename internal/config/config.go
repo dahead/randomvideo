@@ -113,6 +113,12 @@ const (
 	RandomPoolAll    = "all"
 )
 
+// startup_dir special values; anything else is a directory path.
+const (
+	StartupPicker = "picker"
+	StartupLast   = "last"
+)
+
 type AppConfig struct {
 	VideoExtensions []string `json:"video_extensions"`
 	ImageExtensions []string `json:"image_extensions"`
@@ -166,6 +172,21 @@ type AppConfig struct {
 
 	// RandomHistoryLen is how many random draws the session keeps.
 	RandomHistoryLen int `json:"random_history_len"`
+
+	// View state, saved whenever the user changes it so the next start
+	// looks the same. Empty / zero values mean "built-in default"; the
+	// app validates them against its own mode names.
+	SortMode   string `json:"sort_mode"`
+	GroupMode  string `json:"group_mode"`
+	View       string `json:"view"`
+	GridCols   int    `json:"grid_cols"`
+	GridRows   int    `json:"grid_rows"`
+	ShowFooter bool   `json:"show_footer"`
+
+	// StartupDir decides what rv opens when started without a
+	// directory argument: "picker" (recent-directories list), "last"
+	// (the most recent directory) or an absolute path.
+	StartupDir string `json:"startup_dir"`
 
 	// Disk caches: total bytes for thumbnail / gif files in
 	// ~/.rv_cache/thumbs. When a cap is exceeded after a write, the
@@ -247,6 +268,7 @@ func defaultConfig() AppConfig {
 
 		RandomPool:       DefaultRandomPool,
 		RandomHistoryLen: DefaultRandomHistoryLen,
+		StartupDir:       StartupPicker,
 	}
 }
 
@@ -335,6 +357,9 @@ func Load() AppConfig {
 	if cfg.RandomHistoryLen <= 0 {
 		cfg.RandomHistoryLen = DefaultRandomHistoryLen
 	}
+	if cfg.StartupDir == "" {
+		cfg.StartupDir = StartupPicker
+	}
 	SetMaxLastDirsLimit(cfg.MaxLastDirs)
 
 	// Re-persist so the on-disk file gains any newly-added fields
@@ -355,6 +380,7 @@ func Load() AppConfig {
 		logger.F("color_subdir_names", cfg.ColorSubdirNames),
 		logger.F("random_pool", cfg.RandomPool),
 		logger.F("random_history_len", cfg.RandomHistoryLen),
+		logger.F("startup_dir", cfg.StartupDir),
 		logger.F("thumb_cache_gb", cfg.ThumbCacheGB),
 		logger.F("gif_cache_gb", cfg.GifCacheGB),
 		logger.F("video_extensions", cfg.VideoExtensions),

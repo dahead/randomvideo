@@ -121,6 +121,10 @@ grouping starts off and is not persisted. In the grid, files from a
 subdirectory get a frame in that folder's colour (stable per path);
 files in the scanned directory itself have none.
 
+The filter matches file names. Prefixed with `//` it matches the
+subdirectory path instead: `//holiday` keeps every file below a folder
+whose relative path contains `holiday`.
+
 `Esc` never quits — it only clears a filter or closes a modal.
 
 In the delete confirmation, `Enter`/`y` confirms and `Esc`/`n` cancels.
@@ -263,11 +267,15 @@ defaults and forward-migrated when the binary upgrades.
 | `color_subdir_names` | false   | tint list-view names with their subdirectory's colour |
 | `random_pool`        | videos  | what `Space` draws from: `videos`, `images` or `all` |
 | `random_history_len` | 20      | random draws kept for `p` / `P` (session only) |
+| `startup_dir`        | picker  | start without a directory argument: `picker` (recent-directories list), `last` (most recent directory) or an absolute path |
+| `sort_mode`, `group_mode`, `view`, `grid_cols`, `grid_rows`, `show_footer` | – | view state, written by rv whenever `s`, `S`, `Tab`, `+ - [ ] { }` or `i` change it |
 | `thumb_cache_gb`     | 2       | total .jpg cache cap (oldest mtime evicted)    |
 | `gif_cache_gb`       | 5       | total .gif cache cap                           |
 
-`a` toggles `gif_enabled` at runtime (in-memory only; persist via
-`config.json` for permanence).
+`a` toggles `gif_enabled` and saves it, like the other view keys: the
+next start shows the same sort, grouping, view, grid size, key hint
+line and GIF setting. `rv <dir>` always opens `<dir>`, whatever
+`startup_dir` says.
 
 ## Cache
 
@@ -292,7 +300,7 @@ Lifecycle events: `app_start`, `hd_detect`, `scan_walk_start`,
 `scan_walk_done`, `scan_done`, `scan_done_received`, `first_tile`,
 `bgcache_start`, `bgcache_done`, `thumb_derived`, `gif_generated`, `anim_encoded`,
 `loop_heartbeat`, `browse_key`, `resize_event`, `layout_change`,
-`random_round_reset`, `app_exit_normal`, `app_exit_crash`.
+`random_round_reset`, `view_prefs_saved`, `app_exit_normal`, `app_exit_crash`.
 
 `first_tile` carries the metric this project exists to minimise: the
 delay in milliseconds between app start and the first thumbnail

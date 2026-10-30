@@ -48,14 +48,28 @@ func (a *App) applySort() {
 	a.invalidateGrid()
 }
 
+// pathFilterPrefix switches the filter from file names to the
+// subdirectory path: "//holiday" matches every file below a folder
+// whose relative path contains "holiday".
+const pathFilterPrefix = "//"
+
 // filterItems returns the subset of items whose filename contains text
 // (case-insensitive) — the same match rule the scanner applies to its
-// --filter flag. Empty text returns a copy of everything.
+// --filter flag — or, with the "//" prefix, whose subdirectory path
+// does. Empty text returns a copy of everything.
 func filterItems(items []Item, text string) []Item {
 	lower := strings.ToLower(strings.TrimSpace(text))
+	byPath := strings.HasPrefix(lower, pathFilterPrefix)
+	if byPath {
+		lower = strings.TrimPrefix(lower, pathFilterPrefix)
+	}
 	out := make([]Item, 0, len(items))
 	for _, it := range items {
-		if lower == "" || strings.Contains(strings.ToLower(it.Title), lower) {
+		field := it.Title
+		if byPath {
+			field = it.Dir
+		}
+		if lower == "" || strings.Contains(strings.ToLower(field), lower) {
 			out = append(out, it)
 		}
 	}
@@ -215,7 +229,7 @@ func (a *App) switchDir(dir string) {
 	a.loading = false
 	a.searchInput = ""
 	a.searchCursorPos = 0
-	a.prevMode = 0
+	a.prevMode = a.startBrowseMode()
 	a.initialPicker = false
 	a.mode = modeSearch
 	// New directory → the terminal's resident images can never be shown

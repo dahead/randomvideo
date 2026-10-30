@@ -48,6 +48,9 @@ func RunReplay(rootPath, scriptPath string, timeout time.Duration, cfg config.Ap
 		fmt.Fprintf(os.Stderr, "replay: read script: %v\n", err)
 		return 2
 	}
+	if rootPath == "" {
+		rootPath = resolveStartupDir(cfg)
+	}
 	if rootPath != "" {
 		if abs, aerr := filepath.Abs(rootPath); aerr == nil {
 			rootPath = abs
@@ -117,6 +120,7 @@ func RunReplay(rootPath, scriptPath string, timeout time.Duration, cfg config.Ap
 		sortMode:  sortNameAsc,
 		startedAt: time.Now(),
 	}
+	a.loadViewPrefs()
 	a.pool = genqueue.New(cfg, a.requestRedraw, a.imageReady)
 	a.pool.SetCellPixels(a.cellPxW, a.cellPxH)
 
@@ -124,7 +128,7 @@ func RunReplay(rootPath, scriptPath string, timeout time.Duration, cfg config.Ap
 
 	if rootPath != "" {
 		a.loadCachedFiles()
-		a.mode = modeGrid
+		a.mode = a.startBrowseMode()
 		a.startScan("")
 	} else {
 		a.mode = modeDirInput
