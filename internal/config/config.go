@@ -33,6 +33,11 @@ const (
 	DefaultGifEnabled     = true
 	DefaultGifHiEnabled   = true
 
+	// Random open: which files Space draws from, and how many draws the
+	// session history (p / P) keeps.
+	DefaultRandomPool       = RandomPoolVideos
+	DefaultRandomHistoryLen = 20
+
 	// Disk cache caps — total bytes for thumbnail / gif files in
 	// ~/.rv_cache/thumbs. When a cap is exceeded after a write, the
 	// oldest files of that kind are deleted. Configurable, can be set
@@ -101,6 +106,13 @@ var DefaultImageExtensions = []string{
 	".jpg", ".jpeg", ".png", ".bmp", ".webp", ".gif", ".tiff",
 }
 
+// random_pool values.
+const (
+	RandomPoolVideos = "videos"
+	RandomPoolImages = "images"
+	RandomPoolAll    = "all"
+)
+
 type AppConfig struct {
 	VideoExtensions []string `json:"video_extensions"`
 	ImageExtensions []string `json:"image_extensions"`
@@ -147,6 +159,13 @@ type AppConfig struct {
 	// ColorSubdirNames tints file names in the list view with the
 	// colour of their subdirectory. Grid frames are always tinted.
 	ColorSubdirNames bool `json:"color_subdir_names"`
+
+	// RandomPool selects what random open draws from: "videos",
+	// "images" or "all".
+	RandomPool string `json:"random_pool"`
+
+	// RandomHistoryLen is how many random draws the session keeps.
+	RandomHistoryLen int `json:"random_history_len"`
 
 	// Disk caches: total bytes for thumbnail / gif files in
 	// ~/.rv_cache/thumbs. When a cap is exceeded after a write, the
@@ -225,6 +244,9 @@ func defaultConfig() AppConfig {
 		GifMaxFramesHi:  DefaultGifMaxFramesHi,
 		ThumbCacheGB:    DefaultThumbCacheGB,
 		GifCacheGB:      DefaultGifCacheGB,
+
+		RandomPool:       DefaultRandomPool,
+		RandomHistoryLen: DefaultRandomHistoryLen,
 	}
 }
 
@@ -305,6 +327,14 @@ func Load() AppConfig {
 	if cfg.GifCacheGB < 0 {
 		cfg.GifCacheGB = DefaultGifCacheGB
 	}
+	switch cfg.RandomPool {
+	case RandomPoolVideos, RandomPoolImages, RandomPoolAll:
+	default:
+		cfg.RandomPool = DefaultRandomPool
+	}
+	if cfg.RandomHistoryLen <= 0 {
+		cfg.RandomHistoryLen = DefaultRandomHistoryLen
+	}
 	SetMaxLastDirsLimit(cfg.MaxLastDirs)
 
 	// Re-persist so the on-disk file gains any newly-added fields
@@ -323,6 +353,8 @@ func Load() AppConfig {
 		logger.F("gif_hi_enabled", cfg.GifHiEnabled),
 		logger.F("gif_max_frames_hi", cfg.GifMaxFramesHi),
 		logger.F("color_subdir_names", cfg.ColorSubdirNames),
+		logger.F("random_pool", cfg.RandomPool),
+		logger.F("random_history_len", cfg.RandomHistoryLen),
 		logger.F("thumb_cache_gb", cfg.ThumbCacheGB),
 		logger.F("gif_cache_gb", cfg.GifCacheGB),
 		logger.F("video_extensions", cfg.VideoExtensions),

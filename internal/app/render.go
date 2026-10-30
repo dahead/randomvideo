@@ -306,6 +306,8 @@ func (a *App) render() {
 		a.renderGrid(&b)
 	case modeHistory:
 		a.renderHistory(&b)
+	case modeRandomHistory:
+		a.renderRandomHistory(&b)
 	case modeDirInput:
 		a.renderDirInput(&b)
 	case modeOverlay:
@@ -379,9 +381,7 @@ func (a *App) renderSearch(b *strings.Builder) {
 	a.renderBackdrop(b)
 
 	hint := hk("ENTR") + dimStyle(" apply   ") +
-		hk("ESC") + dimStyle(" cancel   ") +
-		hk("F3") + dimStyle(" dir   ") +
-		hk("F7") + dimStyle(" history")
+		hk("ESC") + dimStyle(" cancel")
 
 	inner := a.cardInnerWidth()
 	input := renderInputLine(a.searchInput, a.searchCursorPos, inner-1)
@@ -433,24 +433,27 @@ func (a *App) renderList(b *strings.Builder) {
 
 	// Reserved bottom rows: a.rows = identity strip,
 	// a.rows-1 = errorMessage, a.rows-2 = footer hint, a.rows-3 = activity.
-	a.writeLineAt(b, a.rows-2, listFooterHint())
+	a.writeLineAt(b, a.rows-2, a.footerHint())
 	if a.errorMessage != "" {
 		a.writeLineAt(b, a.rows-1, errStyle(summarizeError(a.errorMessage)))
 	}
 }
 
-// listFooterHint shows the handful of keys worth having on screen; the
-// full table is one keypress away via ? (overlay) so we don't crowd the
-// UI with it.
-func listFooterHint() string {
-	return hk("?") + dimStyle(":help  ") +
+// footerHint shows the handful of keys worth having on screen, or
+// nothing while the footer is hidden (i toggles it). The full table is
+// one keypress away via F1.
+func (a *App) footerHint() string {
+	if !a.showFooter {
+		return ""
+	}
+	return hk("SPC") + dimStyle(":random  ") +
 		hk("ENTR") + dimStyle(":open  ") +
 		hk("/") + dimStyle(":filter  ") +
 		hk("c") + dimStyle(":dir  ") +
 		hk("+") + dimStyle("/") + hk("-") + dimStyle(":zoom  ") +
-		hk("[ ]") + dimStyle(":cols  ") +
-		hk("{ }") + dimStyle(":rows  ") +
 		hk("TAB") + dimStyle(":view  ") +
+		hk("F1") + dimStyle(":help  ") +
+		hk("i") + dimStyle(":hide  ") +
 		hk("q") + dimStyle(":quit")
 }
 
@@ -507,7 +510,7 @@ func (a *App) renderGridText(b *strings.Builder) {
 		a.writeLineAt(b, startY+r*rowH, line.String())
 	}
 
-	a.writeLineAt(b, a.rows-2, listFooterHint())
+	a.writeLineAt(b, a.rows-2, a.footerHint())
 	if a.errorMessage != "" {
 		a.writeLineAt(b, a.rows-1, errStyle(summarizeError(a.errorMessage)))
 	}
@@ -902,7 +905,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 		}
 	}
 
-	a.writeLineAt(b, a.rows-2, listFooterHint())
+	a.writeLineAt(b, a.rows-2, a.footerHint())
 	if a.errorMessage != "" {
 		a.writeLineAt(b, a.rows-1, errStyle(summarizeError(a.errorMessage)))
 	}
@@ -1095,8 +1098,8 @@ func (a *App) renderHistory(b *strings.Builder) {
 
 	hint := hk("ENTR") + dimStyle(" open   ") +
 		hk("↑") + dimStyle("/") + hk("↓") + dimStyle(" navigate   ") +
-		hk("x") + dimStyle(" remove   ") +
-		hk("X") + dimStyle(" clear   ") +
+		hk("DEL") + dimStyle(" remove   ") +
+		hk("S+DEL") + dimStyle(" clear   ") +
 		hk("c") + dimStyle(" new path   ") +
 		hk("ESC") + dimStyle(" back")
 
@@ -1109,7 +1112,7 @@ func (a *App) renderHistory(b *strings.Builder) {
 		// explicit so they don't see a half-empty card.
 		lines = append(lines, dimStyle("No recent directories yet."))
 		lines = append(lines, "")
-		lines = append(lines, dimStyle("Press ")+hk("F3")+dimStyle(" to enter a path."))
+		lines = append(lines, dimStyle("Press ")+hk("c")+dimStyle(" to enter a path."))
 	} else {
 		lines = append(lines, dimStyle(fmt.Sprintf("  Pick a recent directory  (%d)", len(a.historyDirs))))
 		// Numbered list with full-row reverse-video highlight on the
@@ -1294,7 +1297,7 @@ func (a *App) drawCenteredCard(b *strings.Builder, title string, lines []string,
 	b.WriteString(accent("╚") + accent(border) + accent("╝"))
 }
 
-// renderOverlay draws the scrollable shortcut card (F1 / ?).
+// renderOverlay draws the scrollable shortcut card (F1).
 //
 // Kitty images live above the text layer, so the grid's thumbnails have
 // to be un-placed before the card is drawn or they would cover it. That
@@ -1435,11 +1438,6 @@ func shortcutLines() ([]overlayLine, int) {
 			out = append(out, overlayLine{key: r[0], desc: r[1]})
 		}
 	}
-	out = append(out, overlayLine{})
-	out = append(out, overlayLine{heading: "legacy"})
-	out = append(out, overlayLine{desc: "F2/F12 zoom  F3 dir  F4 filter  F5 rescan"})
-	out = append(out, overlayLine{desc: "F6 gif  F7 history  F8 preview  F9 random"})
-	out = append(out, overlayLine{desc: "F10 shuffle  F11 sort  F1 this overlay"})
 	return out, keyW
 }
 
@@ -1494,7 +1492,7 @@ func (a *App) renderHDPreview(b *strings.Builder) {
 		a.writeLineAt(b, 4, errStyle(a.hdError))
 		a.writeLineAt(b, 6, dimStyle("open this directory in kitty, ghostty, wezterm, foot,"))
 		a.writeLineAt(b, 7, dimStyle("Konsole 25.04+, or any terminal with sixel support"))
-		a.writeLineAt(b, a.rows-2, hk("ESC")+dimStyle("/")+hk("f")+dimStyle("/")+hk("q")+dimStyle(" close"))
+		a.writeLineAt(b, a.rows-2, hk("ESC")+dimStyle("/")+hk("F11")+dimStyle(" close"))
 		return
 	}
 
@@ -1522,7 +1520,7 @@ func (a *App) renderHDPreview(b *strings.Builder) {
 	}
 
 	a.writeLineAt(b, a.rows-2,
-		hk("ESC")+dimStyle("/")+hk("F8")+dimStyle("/")+hk("ENTR")+dimStyle(" close   ")+
+		hk("ESC")+dimStyle("/")+hk("F11")+dimStyle(" close   ")+
 			hk("LFT")+dimStyle("/")+hk("RGT")+dimStyle(" prev/next"),
 	)
 }
@@ -1548,36 +1546,41 @@ type shortcutGroup struct {
 func shortcutGroups() []shortcutGroup {
 	return []shortcutGroup{
 		{"navigate", [][2]string{
-			{"h j k l", "Move selection (also arrow keys)"},
+			{"arrows", "Move selection"},
 			{"PgUp PgDn", "Previous / next page"},
-			{"g G", "First / last file"},
-			{"ENTER o", "Open selected file"},
-			{"f", "Fullscreen HD preview"},
+			{"Home End", "First / last file"},
+			{"ENTER", "Open selected file"},
+			{"F11 (f)", "Fullscreen HD preview"},
+		}},
+		{"random", [][2]string{
+			{"SPACE", "Open a random file (no repeats)"},
+			{"N", "Start a new random round"},
+			{"p", "Recently drawn random files"},
+			{"P", "Reopen the last random file"},
 		}},
 		{"view", [][2]string{
 			{"TAB", "Toggle grid / list view"},
 			{"+ -", "Zoom in / out (bigger / smaller cells)"},
 			{"[ ]", "Fewer / more columns"},
 			{"{ }", "Fewer / more rows"},
-			{"S+arrows", "Columns / rows (same as brackets)"},
 			{"a", "Toggle animated GIF previews"},
+			{"i", "Show / hide the key hint line"},
 		}},
 		{"directory", [][2]string{
 			{"/", "Filter the file list"},
 			{"c", "Open another directory"},
-			{"H", "Recent directories"},
-			{"r", "Rescan current directory"},
+			{"C", "Recent directories"},
+			{"F5 (r)", "Rescan current directory"},
 			{"s", "Cycle sort: name / modified, asc / desc"},
 			{"S", "Group by folder: off / root first / subdirs first"},
 			{"z", "Shuffle the list"},
-			{"SPC R", "Open a random file"},
 		}},
 		{"files", [][2]string{
-			{"x DEL", "Move to trash (with confirm)"},
-			{"X S+DEL", "Delete permanently (with confirm)"},
+			{"DEL", "Move to trash (with confirm)"},
+			{"S+DEL", "Delete permanently (with confirm)"},
 		}},
 		{"app", [][2]string{
-			{"? F1", "Toggle this overlay"},
+			{"F1", "Toggle this overlay"},
 			{"q ^C", "Quit (^C works even on a stuck UI)"},
 		}},
 	}

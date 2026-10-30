@@ -24,6 +24,7 @@ const (
 	modeOverlay
 	modeConfirmDelete
 	modeHDPreview
+	modeRandomHistory
 )
 
 const (
@@ -106,6 +107,15 @@ type App struct {
 
 	sortMode  string
 	groupMode string
+
+	// showFooter shows the key hint line; off by default, toggled with i.
+	showFooter bool
+
+	// randomSeen holds the files drawn in the current random round;
+	// randomHistory the most recent draws, newest first.
+	randomSeen          map[string]struct{}
+	randomHistory       []string
+	randomHistoryCursor int
 
 	deleteTarget    string
 	deletePermanent bool

@@ -26,6 +26,9 @@ func (a *App) handleKey(e term.KeyEvent) bool {
 		return a.handleConfirmDeleteKey(e)
 	case modeHistory:
 		return a.handleHistoryKey(e)
+	case modeRandomHistory:
+		a.handleRandomHistoryKey(e.Key)
+		return false
 	case modeDirInput:
 		return a.handleDirInputKey(e)
 	case modeSearch:
@@ -87,15 +90,6 @@ func (a *App) handleSearchKey(e term.KeyEvent) bool {
 			a.searchCursorPos++
 		}
 		return false
-	case "f3":
-		a.prevMode = a.mode
-		a.mode = modeDirInput
-		a.dirInputValue = ""
-		a.dirInputCursor = 0
-		return false
-	case "f7":
-		a.openHistory()
-		return false
 	}
 	if e.Rune != 0 && e.Rune >= 0x20 {
 		r := []rune(a.searchInput)
@@ -115,18 +109,6 @@ func (a *App) handleDirInputKey(e term.KeyEvent) bool {
 			return true
 		}
 		a.mode = a.prevMode
-		return false
-	case "f7":
-		dirs := config.LoadLastDirs()
-		if len(dirs) == 0 {
-			a.reportError("no history yet")
-			return false
-		}
-		a.dirInputValue = ""
-		a.dirInputCursor = 0
-		a.historyDirs = dirs
-		a.historyCursor = 0
-		a.mode = modeHistory
 		return false
 	case "enter":
 		val := strings.TrimSpace(a.dirInputValue)
@@ -198,7 +180,7 @@ func (a *App) handleHistoryKey(e term.KeyEvent) bool {
 		}
 		a.mode = a.prevMode
 		return false
-	case "c", "f3":
+	case "c":
 		a.mode = modeDirInput
 		a.dirInputValue = ""
 		a.dirInputCursor = 0
@@ -216,10 +198,10 @@ func (a *App) handleHistoryKey(e term.KeyEvent) bool {
 	case "enter":
 		a.chooseHistory()
 		return false
-	case "x":
+	case "delete":
 		a.removeHistoryEntry()
 		return false
-	case "X":
+	case "shift+delete":
 		if len(a.historyDirs) > 0 {
 			a.historyConfirmClear = true
 		}
@@ -256,10 +238,10 @@ func (a *App) removeHistoryEntry() {
 
 func (a *App) handleConfirmDeleteKey(e term.KeyEvent) bool {
 	switch e.Key {
-	case "enter", "y", "Y":
+	case "enter", "y":
 		a.performDelete()
 		return false
-	case "esc", "n", "N", "q":
+	case "esc", "n":
 		a.deleteTarget = ""
 		a.deletePermanent = false
 		a.mode = a.prevMode
@@ -269,25 +251,21 @@ func (a *App) handleConfirmDeleteKey(e term.KeyEvent) bool {
 }
 
 func (a *App) handleHDPreviewKey(e term.KeyEvent) bool {
-	switch e.Key {
-	// q closes the preview rather than the app: leaving a full-screen
-	// view is what the key means here, and quitting from it would be a
-	// surprise.
-	case "esc", "enter", "f", "f8", "q":
+	if act := previewKeys.lookup(e.Key); act == actBack || act == actFullscreen {
 		a.exitHDPreview()
 		return false
-	case "left", "h":
+	}
+	switch e.Key {
+	case "left":
 		if a.cursor > 0 {
 			a.cursor--
 			a.refreshHDPreview()
 		}
-		return false
-	case "right", "l":
+	case "right":
 		if a.cursor < len(a.files)-1 {
 			a.cursor++
 			a.refreshHDPreview()
 		}
-		return false
 	}
 	return false
 }
@@ -297,17 +275,17 @@ func (a *App) handleHDPreviewKey(e term.KeyEvent) bool {
 // that doesn't fit the terminal would be unreachable.
 func (a *App) handleOverlayKey(e term.KeyEvent) bool {
 	switch e.Key {
-	case "up", "k":
+	case "up":
 		a.overlayScroll--
-	case "down", "j":
+	case "down":
 		a.overlayScroll++
 	case "pgup":
 		a.overlayScroll -= overlayScrollStep
 	case "pgdn":
 		a.overlayScroll += overlayScrollStep
-	case "home", "g":
+	case "home":
 		a.overlayScroll = 0
-	case "end", "G":
+	case "end":
 		// The renderer clamps to the real maximum, which depends on
 		// the card height it just computed.
 		a.overlayScroll = len(a.files) + 1<<16
@@ -322,124 +300,92 @@ func (a *App) handleOverlayKey(e term.KeyEvent) bool {
 	return false
 }
 
-// handleBrowseKey is the key map for list and grid mode.
-//
-// Bindings follow standard Linux/TUI conventions: hjkl and arrows move,
-// g/G jump to the ends, "/" filters, q quits, "?" shows help. Letters
-// are free for actions because every text field (filter, path) is a
-// modal input with its own handler — nothing types into the browse view.
-// The previous F-key-only scheme survives as aliases so muscle memory
-// keeps working.
+// handleBrowseKey dispatches list and grid mode keys through browseKeys.
+// Letters are free for actions because every text field (filter, path)
+// is a modal input with its own handler — nothing types into the
+// browse view. Keys that map to no action are navigation keys.
 func (a *App) handleBrowseKey(e term.KeyEvent) bool {
-	// vi-style movement aliases, normalised before dispatch so the
-	// navigation handlers only ever see the arrow-key names.
-	switch e.Key {
-	case "h":
-		e.Key = "left"
-	case "j":
-		e.Key = "down"
-	case "k":
-		e.Key = "up"
-	case "l":
-		e.Key = "right"
-	case "g":
-		e.Key = "home"
-	case "G":
-		e.Key = "end"
-	}
-
-	switch e.Key {
+	switch browseKeys.lookup(e.Key) {
 	// --- app
-	case "q":
+	case actQuit:
 		return true
-	case "?", "f1":
+	case actHelp:
 		a.prevMode = a.mode
 		a.overlayScroll = 0
 		a.mode = modeOverlay
-		return false
+	case actToggleFooter:
+		a.showFooter = !a.showFooter
 
 	// --- view
-	case "+", "=", "f12": // "=" is the unshifted "+" on most layouts
+	case actZoomIn:
 		a.gridZoomIn()
-		return false
-	case "-", "f2":
+	case actZoomOut:
 		a.gridZoomOut()
-		return false
-	case "[", "shift+left":
+	case actColsDecr:
 		a.gridDecrCols()
-		return false
-	case "]", "shift+right":
+	case actColsIncr:
 		a.gridIncrCols()
-		return false
-	case "{", "shift+up":
+	case actRowsDecr:
 		a.gridDecrRows()
-		return false
-	case "}", "shift+down":
+	case actRowsIncr:
 		a.gridIncrRows()
-		return false
-	case "tab":
+	case actToggleView:
 		if a.mode == modeList {
 			a.mode = modeGrid
 		} else {
 			a.mode = modeList
 		}
 		a.adjustListOffset()
-		return false
-	case "a", "f6":
+	case actToggleGif:
 		a.toggleGifEnabled()
-		return false
 
 	// --- directory
-	case "/", "f4":
+	case actFilter:
 		a.prevMode = a.mode
 		a.mode = modeSearch
 		a.searchInput = a.filterText
 		a.searchCursorPos = len([]rune(a.searchInput))
-		return false
-	case "c", "f3":
+	case actDirInput:
 		a.prevMode = a.mode
 		a.mode = modeDirInput
 		a.dirInputValue = ""
 		a.dirInputCursor = 0
-		return false
-	case "H", "f7":
+	case actRecentDirs:
 		a.openHistory()
-		return false
-	case "r", "f5":
+	case actRescan:
 		a.searchInput = ""
 		a.searchCursorPos = 0
 		a.startScan("")
-		return false
-	case "s", "f11":
+	case actSort:
 		a.sortMode = nextSortMode(a.sortMode)
 		a.applySort()
-		return false
-	case "S":
+	case actGroup:
 		a.groupMode = nextGroupMode(a.groupMode)
 		a.applySort()
-		return false
-	case "z", "f10":
+	case actShuffle:
 		a.shuffle()
-		return false
-	case " ", "R", "f9":
+
+	// --- random
+	case actRandom:
 		a.openRandom()
-		return false
+	case actRandomReset:
+		a.resetRandomRound("key")
+	case actRandomHistory:
+		a.openRandomHistory()
+	case actRandomRepeat:
+		a.repeatRandom()
 
 	// --- files
-	case "enter", "o":
+	case actOpen:
 		a.openSelected()
-		return false
-	case "f", "f8":
+	case actFullscreen:
 		a.enterHDPreview()
-		return false
-	case "x", "delete":
+	case actTrash:
 		a.requestDelete(false)
-		return false
-	case "X", "shift+delete":
+	case actDelete:
 		a.requestDelete(true)
-		return false
 
-	case "esc":
+	case actBack:
 		// Esc clears an active filter and otherwise does nothing —
 		// quitting is q, so Esc can never drop the user out of the app
 		// by accident.
@@ -447,14 +393,14 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 			a.applyFilter("")
 			logger.Event("filter_cleared")
 		}
-		return false
-	}
 
-	// Navigation keys.
-	if a.mode == modeList {
-		return a.handleListNav(e)
+	default:
+		if a.mode == modeList {
+			return a.handleListNav(e)
+		}
+		return a.handleGridNav(e)
 	}
-	return a.handleGridNav(e)
+	return false
 }
 
 // gridZoomIn shrinks the grid in both dimensions: cells get bigger.
@@ -503,7 +449,7 @@ func (a *App) gridZoomOut() {
 }
 
 // gridDecrCols / gridIncrCols / gridDecrRows / gridIncrRows are the
-// asymmetric, single-dimension controls bound to Shift+Arrow keys.
+// asymmetric, single-dimension controls bound to [ ] and { }.
 func (a *App) gridDecrCols() {
 	if a.gridCols <= minGridCols {
 		return

@@ -71,37 +71,48 @@ Flags:
 
 ## Key Bindings
 
-Bindings follow the conventions of a standard Linux TUI: `hjkl` and
-arrows move, `g`/`G` jump to the ends, `/` filters, `q` quits, `?`
-shows help. Letters are free for actions because every text field
-(filter, path) is a modal input with its own key handler. The former
-F-key-only scheme is kept as aliases.
+One rule: when the keyboard has a dedicated key whose meaning matches
+the action (Enter, Del, Space, Esc, arrows, Home/End, PgUp/PgDn, F1,
+F5, F11), that key is used. Letters only where no such key exists —
+lower case is the action, upper case a variant of the same action.
+Every action has one key; the few aliases are listed in brackets.
 
 | Key                | Action                                            |
 |--------------------|---------------------------------------------------|
-| `h j k l`, arrows  | Move selection (page-flip at the page edge)       |
+| arrows             | Move selection (page-flip at the page edge)       |
 | `PgUp` / `PgDn`    | Previous / next page                              |
-| `g` / `G`          | First / last file                                 |
-| `Enter`, `o`       | Open selected file                                |
-| `f`                | Fullscreen HD preview (`F8`)                      |
+| `Home` / `End`     | First / last file                                 |
+| `Enter`            | Open selected file                                |
+| `F11` (`f`)        | Fullscreen HD preview                             |
+| `Space`            | Open a random file and select it                  |
+| `N`                | Start a new random round                          |
+| `p`                | Recently drawn random files (popup)               |
+| `P`                | Reopen the last random file                       |
 | `Tab`              | Toggle grid / list view                           |
-| `+` / `-`          | Zoom in / out — bigger / smaller cells (`F12`/`F2`) |
-| `[` / `]`          | Fewer / more columns (also `Shift+Left/Right`)    |
-| `{` / `}`          | Fewer / more rows (also `Shift+Up/Down`)          |
-| `a`                | Toggle animated GIF previews (`F6`)               |
-| `/`                | Filter the file list (`F4`)                       |
-| `c`                | Open another directory (`F3`)                     |
-| `H`                | Recent directories (`F7`)                         |
-| `r`                | Rescan current directory (`F5`)                   |
-| `s`                | Cycle sort: name / modified, asc / desc (`F11`)   |
+| `+` / `-` (`=`)    | Zoom in / out — bigger / smaller cells            |
+| `[` / `]`          | Fewer / more columns                              |
+| `{` / `}`          | Fewer / more rows                                 |
+| `a`                | Toggle animated GIF previews                      |
+| `i`                | Show / hide the key hint line (hidden at start)   |
+| `/`                | Filter the file list                              |
+| `c`                | Open another directory (path input)               |
+| `C`                | Recent directories                                |
+| `F5` (`r`)         | Rescan current directory                          |
+| `s`                | Cycle sort: name / modified, asc / desc           |
 | `S`                | Group by folder: off / root first / subdirs first |
-| `z`                | Shuffle the list (`F10`)                          |
-| `Space`, `R`       | Open a random file (`F9`)                         |
-| `x`, `Del`         | Move to trash (with confirm)                      |
-| `X`, `Shift+Del`   | Delete permanently (with confirm)                 |
-| `?`, `F1`          | Toggle the shortcut overlay                       |
+| `z`                | Shuffle the list                                  |
+| `Del`              | Move to trash (with confirm)                      |
+| `Shift+Del`        | Delete permanently (with confirm)                 |
+| `F1`               | Toggle the shortcut overlay                       |
 | `Esc`              | Clear an active filter / close a modal            |
 | `q`, `Ctrl+C`      | Quit (`Ctrl+C` works even if the UI is stuck)     |
+
+Random open draws from the current (filtered) view, by default videos
+only (`random_pool`). Within a directory no file is drawn twice until
+every eligible file has been drawn; then a new round starts on its own,
+or earlier with `N`. The last `random_history_len` draws are kept for
+the session: `p` lists them (arrows select, `Enter` opens), `P`
+reopens the newest.
 
 Folder grouping (`S`) puts files of the scanned directory before or
 after its subdirectories; each subdirectory forms its own block, blocks
@@ -113,19 +124,20 @@ files in the scanned directory itself have none.
 `Esc` never quits — it only clears a filter or closes a modal.
 
 In the delete confirmation, `Enter`/`y` confirms and `Esc`/`n` cancels.
-In the fullscreen preview, `Esc`/`f`/`q` closes and `←`/`→` (or `h`/`l`)
-step through the list.
+In the fullscreen preview, `Esc`/`F11` closes and `←`/`→` step through
+the list.
 
-The shortcut overlay (`?`) scrolls with the arrow keys, `j`/`k`,
-`PgUp`/`PgDn` and `g`/`G` when it is taller than the terminal; any
-other key closes it.
+The shortcut overlay (`F1`) scrolls with the arrow keys, `PgUp`/`PgDn`
+and `Home`/`End` when it is taller than the terminal; any other key
+closes it.
 
-In the recent-directories popup (`H` / app start):
+In the recent-directories popup (`C` / app start):
 
-| Key | Action                                             |
-|-----|----------------------------------------------------|
-| `x` | Remove the highlighted entry                       |
-| `X` | Clear the whole history (asks for `y/N` confirm)   |
+| Key         | Action                                             |
+|-------------|----------------------------------------------------|
+| `Del`       | Remove the highlighted entry                       |
+| `Shift+Del` | Clear the whole history (asks for `y/N` confirm)   |
+| `c`         | Enter a path instead                               |
 
 ## Top-right LEDs
 
@@ -249,10 +261,12 @@ defaults and forward-migrated when the binary upgrades.
 | `gif_hi_enabled`     | true    | also generate a smoother hi gif as upgrade     |
 | `gif_max_frames_hi`  | 10      | frames in the hi gif (in-place upgrade)        |
 | `color_subdir_names` | false   | tint list-view names with their subdirectory's colour |
+| `random_pool`        | videos  | what `Space` draws from: `videos`, `images` or `all` |
+| `random_history_len` | 20      | random draws kept for `p` / `P` (session only) |
 | `thumb_cache_gb`     | 2       | total .jpg cache cap (oldest mtime evicted)    |
 | `gif_cache_gb`       | 5       | total .gif cache cap                           |
 
-`a` (or `F6`) toggles `gif_enabled` at runtime (in-memory only; persist via
+`a` toggles `gif_enabled` at runtime (in-memory only; persist via
 `config.json` for permanence).
 
 ## Cache
@@ -278,7 +292,7 @@ Lifecycle events: `app_start`, `hd_detect`, `scan_walk_start`,
 `scan_walk_done`, `scan_done`, `scan_done_received`, `first_tile`,
 `bgcache_start`, `bgcache_done`, `thumb_derived`, `gif_generated`, `anim_encoded`,
 `loop_heartbeat`, `browse_key`, `resize_event`, `layout_change`,
-`app_exit_normal`, `app_exit_crash`.
+`random_round_reset`, `app_exit_normal`, `app_exit_crash`.
 
 `first_tile` carries the metric this project exists to minimise: the
 delay in milliseconds between app start and the first thumbnail
@@ -301,7 +315,7 @@ wait 500ms
 text alexis
 key enter
 wait 5s
-key f4
+key space
 key esc
 quit
 ```

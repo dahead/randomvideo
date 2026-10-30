@@ -117,19 +117,6 @@ func (a *App) openSelected() {
 	}
 }
 
-// openRandom picks a random file and opens it.
-func (a *App) openRandom() {
-	if len(a.files) == 0 {
-		return
-	}
-	idx := rand.IntN(len(a.files))
-	p := a.files[idx].Path
-	logger.Logf("random open: %s", p)
-	if err := osutil.OpenFile(p); err != nil {
-		a.reportError("open failed: %v", err)
-	}
-}
-
 // openManager spawns the OS file manager focused on the current selection.
 func (a *App) openManager() {
 	if a.cursor < 0 || a.cursor >= len(a.files) {
@@ -214,6 +201,9 @@ func (a *App) switchDir(dir string) {
 		return
 	}
 	a.cancelScan()
+	if abs != a.rootPath {
+		a.randomSeen = nil
+	}
 	a.rootPath = abs
 	a.files = a.files[:0]
 	a.allFiles = nil

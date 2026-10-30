@@ -2,7 +2,9 @@
 
 Decision ledger for the improvements agreed on 2026-10-30.
 
-## Locked
+## Done
+
+Items 1–5 and 16 were built on 2026-10-30.
 
 1. Footer key hint: `SPC:random` as first entry; hidden by default,
    toggled with `i`; not persisted.
@@ -15,7 +17,7 @@ Decision ledger for the improvements agreed on 2026-10-30.
    select, Enter opens), `P` reopens the last one. Length from config
    `random_history_len` (default 20); session only, not persisted.
 
-16. Unified key scheme (see below). Decided before 1–5 are built.
+16. Unified key scheme (see below).
 
 ### Key scheme
 
