@@ -7,7 +7,7 @@ Decision ledger for the improvements agreed on 2026-10-30.
 Items 1–7, 16 and 17 were built on 2026-10-30.
 
 1. Footer key hint: `SPC:random` as first entry; hidden by default,
-   toggled with `i`; not persisted.
+   toggled with `i`; persisted since item 7.
 2. Random pool: videos only by default. Config field `random_pool`:
    `videos` (default), `images`, `all`.
 3. Random without repetition, per directory. A new round starts when
@@ -16,7 +16,6 @@ Items 1–7, 16 and 17 were built on 2026-10-30.
 5. Random history: `p` opens a popup of the last drawn files (arrows
    select, Enter opens), `P` reopens the last one. Length from config
    `random_history_len` (default 20); session only, not persisted.
-
 6. Filter: plain text matches file names; `//text` matches the
    subdirectory path.
 7. Persist globally in config.json: sort, grouping, grid / list, grid
