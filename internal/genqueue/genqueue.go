@@ -401,9 +401,16 @@ type encJob struct {
 // are atomic so promotion (writer) and worker pop (reader) don't race
 // on contents — pointer identity in sync.Map handles the map-level
 // race separately.
+//
+// running is set by the one worker that claims the entry (claimJob).
+// Without it a job already running at the old priority and its
+// promoted copy could both pass the generation check and run, which
+// ran ffmpeg / the encoder twice and decremented inflightCount twice
+// for a single increment.
 type inflightVal struct {
 	pri        atomic.Int32
 	generation atomic.Uint64
+	running    atomic.Bool
 }
 
 // New starts the worker goroutines and returns a ready-to-use Pool.
@@ -558,16 +565,22 @@ func (p *Pool) ffmpegWorker() {
 	}
 }
 
-// isLiveJob returns true when the inflight entry for key still has the
-// generation we were enqueued with. A promoted job overwrites the
-// inflight entry's generation; the original entry then pops as stale
-// and is dropped without bookkeeping side effects.
-func (p *Pool) isLiveJob(key string, gen uint64) bool {
+// claimJob returns the inflight entry for key when it still has the
+// generation we were enqueued with and no other worker has claimed it;
+// the caller then owns the job and its bookkeeping. A promoted job
+// overwrites the entry's generation, so the original queue entry pops
+// as stale; a copy that pops while the entry already runs is dropped
+// too. Dropped jobs have no bookkeeping side effects.
+func (p *Pool) claimJob(key string, gen uint64) *inflightVal {
 	v, ok := p.inflight.Load(key)
 	if !ok {
-		return false
+		return nil
 	}
-	return v.(*inflightVal).generation.Load() == gen
+	val := v.(*inflightVal)
+	if val.generation.Load() != gen || !val.running.CompareAndSwap(false, true) {
+		return nil
+	}
+	return val
 }
 
 func (p *Pool) runFF(j ffJob) {
@@ -575,19 +588,19 @@ func (p *Pool) runFF(j ffJob) {
 	// overtaken us. Drop silently — bookkeeping for the original
 	// low-pri push still matches the active (promoted) entry, so
 	// we must NOT decrement counters here.
-	if !p.isLiveJob(j.inflightKey, j.generation) {
+	val := p.claimJob(j.inflightKey, j.generation)
+	if val == nil {
 		return
 	}
-	defer p.inflightCount.Add(-1)
 	defer func() {
 		// j.pri reflects what the worker BELIEVED when it popped;
 		// the promoted entry's effective pri may differ. Use the
 		// CURRENT pri stored in inflight for view-inflight bookkeeping
-		// because that's what the promotion path incremented.
-		effPri := j.pri
-		if v, ok := p.inflight.Load(j.inflightKey); ok {
-			effPri = int(v.(*inflightVal).pri.Load())
-		}
+		// because that's what the promotion path incremented. Read it
+		// before the entry is deleted.
+		effPri := int(val.pri.Load())
+		p.inflight.CompareAndDelete(j.inflightKey, val)
+		p.inflightCount.Add(-1)
 		if j.kind == KindGif {
 			p.gifFFInflight.Add(-1)
 			if effPri == PriVisible {
@@ -597,7 +610,6 @@ func (p *Pool) runFF(j ffJob) {
 			p.thumbFFInflight.Add(-1)
 		}
 	}()
-	defer p.inflight.Delete(j.inflightKey)
 
 	kindLabel := "thumb"
 	if j.kind == KindGif {
@@ -712,7 +724,7 @@ func (p *Pool) request(ctx context.Context, path string, kind Kind, bucket, fram
 		// because its generation no longer matches inflight's.
 		ev := existing.(*inflightVal)
 		oldPri := int(ev.pri.Load())
-		if pri >= oldPri {
+		if pri >= oldPri || ev.running.Load() {
 			return true
 		}
 		oldGen := ev.generation.Load()
@@ -946,7 +958,7 @@ func (p *Pool) scheduleTileEncode(srcPath, thumbPath string, key tileKey, pri in
 	if existing, loaded := p.inflight.LoadOrStore(jkey, val); loaded {
 		ev := existing.(*inflightVal)
 		oldPri := int(ev.pri.Load())
-		if pri >= oldPri {
+		if pri >= oldPri || ev.running.Load() {
 			return
 		}
 		oldGen := ev.generation.Load()
@@ -1036,7 +1048,7 @@ func (p *Pool) scheduleAnimEncode(srcPath, gifPath string, key animKey, pri int)
 	if existing, loaded := p.inflight.LoadOrStore(jkey, val); loaded {
 		ev := existing.(*inflightVal)
 		oldPri := int(ev.pri.Load())
-		if pri >= oldPri {
+		if pri >= oldPri || ev.running.Load() {
 			return
 		}
 		oldGen := ev.generation.Load()
@@ -1131,15 +1143,15 @@ func (p *Pool) encodeWorker() {
 }
 
 func (p *Pool) runEncode(j encJob) {
-	if !p.isLiveJob(j.inflightKey, j.generation) {
+	val := p.claimJob(j.inflightKey, j.generation)
+	if val == nil {
 		return
 	}
-	defer p.inflightCount.Add(-1)
 	defer func() {
-		effPri := j.pri
-		if v, ok := p.inflight.Load(j.inflightKey); ok {
-			effPri = int(v.(*inflightVal).pri.Load())
-		}
+		// Current pri, read before the entry is deleted — see runFF.
+		effPri := int(val.pri.Load())
+		p.inflight.CompareAndDelete(j.inflightKey, val)
+		p.inflightCount.Add(-1)
 		if j.isAnim {
 			p.animEncInflight.Add(-1)
 			if effPri == PriVisible {
@@ -1149,7 +1161,6 @@ func (p *Pool) runEncode(j encJob) {
 			p.tileEncInflight.Add(-1)
 		}
 	}()
-	defer p.inflight.Delete(j.inflightKey)
 
 	kindLabel := "tile"
 	if j.isAnim {

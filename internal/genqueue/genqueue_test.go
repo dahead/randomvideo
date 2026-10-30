@@ -78,3 +78,44 @@ func TestRequestWarmCacheCountsCoverage(t *testing.T) {
 		t.Fatalf("sub count after cold request = %d, want 1", sub)
 	}
 }
+
+// TestClaimJobRunsOnce guards against the promotion race: a job that
+// is already running at its old priority and the promoted copy pushed
+// for it must not both run. Before claimJob both passed the generation
+// check, ran twice and drove inflight_total negative.
+func TestClaimJobRunsOnce(t *testing.T) {
+	p := &Pool{}
+	val := &inflightVal{}
+	val.generation.Store(1)
+	p.inflight.Store("k", val)
+
+	if p.claimJob("k", 1) == nil {
+		t.Fatal("live job could not be claimed")
+	}
+	// Promotion after the claim: the copy carries the new generation.
+	val.generation.Store(2)
+	if p.claimJob("k", 2) != nil {
+		t.Error("promoted copy claimed while the original is running")
+	}
+	if p.claimJob("k", 1) != nil {
+		t.Error("job claimed twice")
+	}
+	if p.claimJob("missing", 1) != nil {
+		t.Error("claimed a job without an inflight entry")
+	}
+}
+
+// TestClaimJobDropsStaleGeneration: the original low-priority entry
+// pops after its promotion and must be dropped, the promoted copy runs.
+func TestClaimJobDropsStaleGeneration(t *testing.T) {
+	p := &Pool{}
+	val := &inflightVal{}
+	val.generation.Store(2)
+	p.inflight.Store("k", val)
+	if p.claimJob("k", 1) != nil {
+		t.Error("stale generation claimed")
+	}
+	if p.claimJob("k", 2) == nil {
+		t.Error("promoted copy could not be claimed")
+	}
+}

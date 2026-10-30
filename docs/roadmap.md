@@ -4,7 +4,7 @@ Decision ledger for the improvements agreed on 2026-10-30.
 
 ## Done
 
-Items 1–12, 16 and 17 were built on 2026-10-30.
+Items 1–13, 16 and 17 were built on 2026-10-30.
 
 1. Footer key hint: `SPC:random` as first entry; hidden by default,
    toggled with `i`; persisted since item 7.
@@ -39,6 +39,13 @@ Items 1–12, 16 and 17 were built on 2026-10-30.
     gets a header line per block. Config `folder_separators` (default
     on).
 12. Help overlay: the `legacy` F-key block is gone (part of 16).
+13. Negative `inflight_total`: a job running at its old priority and
+    its promoted copy both ran (double ffmpeg / encode, double
+    decrement). Workers now claim a job atomically (`claimJob`), running
+    jobs are not promoted, and the finish bookkeeping reads the current
+    priority before deleting the entry (view-inflight counters no
+    longer leak after a promotion). Replay with 120 videos and fast
+    paging: old build min −20 / −17, fixed build min 0.
 16. Unified key scheme (see below).
 17. `startup_dir`: `picker` (default), `last` or a fixed path; used when
     rv starts without a directory argument.
@@ -99,8 +106,6 @@ opens, Esc closes.
 
 ## Open
 
-13. Negative `inflight_total` in `loop_heartbeat` — counter bug in
-    `internal/genqueue`.
 14. `first_tile` benchmarks (cold / warm cache, large directory).
 15. Split `render.go` (1575 LOC), `app.go` (705), `keys.go` (691)
     below 600 LOC each.
