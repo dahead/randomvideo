@@ -91,11 +91,14 @@ thumbnail on screen.
 
 ## Conventions
 
-- Key bindings follow standard Linux/TUI conventions: letters for
-  actions, hjkl/arrows to navigate, `/` to filter, `q` to quit, `?` for
-  help; F-keys are kept as aliases. Plain letters are safe in browse
-  mode because every text field (filter, path) is a modal input with
-  its own key handler.
+- Key bindings follow the scheme in `docs/roadmap.md` (user decision,
+  2026-10-30): a dedicated key whose meaning matches the action wins
+  (Enter, Del, Space, Esc, arrows, Home/End, PgUp/PgDn, F1, F5, F11);
+  letters only where no such key exists, lower case = action, upper
+  case = variant of the same action. No Ctrl/Alt except `Ctrl+c` and
+  `Shift+Del`. One key per action; aliases only via the alias table in
+  code. Plain letters are safe in browse mode because every text field
+  (filter, path) is a modal input with its own key handler.
 - README.md documents flags, config fields, key bindings, and log events;
   update it when changing any of those.
 
@@ -115,6 +118,4 @@ smallest delay achievable.
 - Standing authority to change whatever is necessary — rendering pipeline,
   threading, parallelism, new workers — and to audit the code for maximum
   performance.
-- Key bindings follow standard Linux/TUI conventions (letters for actions,
-  `/` for filtering, `q` to quit), not an F-key-only scheme. F-keys remain
-  as aliases.
+- Key bindings: superseded on 2026-10-30 by the scheme under Conventions.

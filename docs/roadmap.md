@@ -1,23 +1,70 @@
 # Roadmap
 
-Decision ledger for the improvements agreed on 2026-10-30. Keys named
-below are provisional until item 16 (unified key scheme) is settled.
+Decision ledger for the improvements agreed on 2026-10-30.
 
 ## Locked
 
 1. Footer key hint: `SPC:random` as first entry; hidden by default,
-   toggled with a key (provisional: `i`); not persisted.
+   toggled with `i`; not persisted.
 2. Random pool: videos only by default. Config field `random_pool`:
    `videos` (default), `images`, `all`.
 3. Random without repetition, per directory. A new round starts when
-   every file has been drawn, or on a reset key (provisional: `Ctrl+n`).
+   every file has been drawn, or on `N`.
 4. Random open moves the cursor to the drawn file.
-5. Random history: a popup of the last drawn files (Enter opens, j/k
-   select; provisional key `p`) and a key that reopens the last one
-   (provisional: `P`). Length from config `random_history_len`
-   (default 20); session only, not persisted.
+5. Random history: `p` opens a popup of the last drawn files (arrows
+   select, Enter opens), `P` reopens the last one. Length from config
+   `random_history_len` (default 20); session only, not persisted.
 
-Order: item 16 is decided first, then 1–5 are built with its keys.
+16. Unified key scheme (see below). Decided before 1–5 are built.
+
+### Key scheme
+
+Principle: when the keyboard has a dedicated key whose meaning matches
+the action (Enter, Del, Space, Esc, arrows, Home/End, PgUp/PgDn, F1,
+F5, F11), that key is used. Letters only where no such key exists:
+lower case = action, upper case = a variant of the same action. No Ctrl
+or Alt, except `Ctrl+c` as emergency exit and `Shift+Del` (the file
+manager convention for permanent delete). Every action has exactly one
+key; extra keys are aliases, declared in one table in code.
+
+Browse mode:
+
+| Key | Action | Alias |
+|---|---|---|
+| Arrows | move | |
+| Home / End | first / last file | |
+| PgUp / PgDn | page | |
+| Enter | open | |
+| Del | move to trash (confirm) | |
+| Shift+Del | delete permanently (confirm) | |
+| Space | random file | |
+| N | new random round | |
+| p / P | random history popup / reopen last | |
+| / | filter | |
+| s / S | cycle sort / cycle folder grouping | |
+| z | shuffle | |
+| F5 | rescan | r |
+| F11 | fullscreen preview | f |
+| c / C | open directory by path / recent directories | |
+| a | toggle GIF previews | |
+| i | toggle footer key hint | |
+| Tab | grid / list | |
+| + - | zoom | |
+| [ ] | columns | |
+| { } | rows | |
+| F1 | help overlay | |
+| q | quit | |
+| Esc | clear filter / close modal | |
+| Ctrl+c | emergency exit | |
+
+Removed: F2–F4, F6–F10, F12, `?`, `h j k l`, `g G`, `o`, `x X`, `H`,
+`R`, `Shift+arrows`.
+
+Modals: delete confirm Enter/`y` = yes, Esc/`n` = no. Recent
+directories: arrows select, Enter opens, Del removes an entry,
+Shift+Del clears all, `c` path input, Esc back. Fullscreen preview:
+arrows step, Esc or F11 closes. Random history: arrows select, Enter
+opens, Esc closes.
 
 ## Open
 
@@ -27,11 +74,9 @@ Order: item 16 is decided first, then 1–5 are built with its keys.
 9. Multi-select for delete / move.
 10. Folder colour in the text-only grid (`renderGridText`).
 11. Separator line with the folder name at the start of each group block.
-12. Tidy the help overlay (`legacy` F-key block).
+12. Tidy the help overlay (`legacy` F-key block) — covered by 16.
 13. Negative `inflight_total` in `loop_heartbeat` — counter bug in
     `internal/genqueue`.
 14. `first_tile` benchmarks (cold / warm cache, large directory).
 15. Split `render.go` (1575 LOC), `app.go` (705), `keys.go` (691)
     below 600 LOC each.
-16. Unified, logical key scheme: no mix of Ctrl / Alt / Shift / Space /
-    F-keys without a rule; as simple and consistent as possible.
