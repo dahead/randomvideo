@@ -4,7 +4,7 @@ Decision ledger for the improvements agreed on 2026-10-30.
 
 ## Done
 
-Items 1–9, 16 and 17 were built on 2026-10-30.
+Items 1–10, 12, 16 and 17 were built on 2026-10-30.
 
 1. Footer key hint: `SPC:random` as first entry; hidden by default,
    toggled with `i`; persisted since item 7.
@@ -32,6 +32,9 @@ Items 1–9, 16 and 17 were built on 2026-10-30.
    Del / Shift+Del act on all marked files, else on the selected one;
    Esc clears marks before the filter. Move, copy and opening several
    files together were dropped.
+10. Text-only grid: subdirectory file names in their folder colour;
+    marks shown as in the image grid.
+12. Help overlay: the `legacy` F-key block is gone (part of 16).
 16. Unified key scheme (see below).
 17. `startup_dir`: `picker` (default), `last` or a fixed path; used when
     rv starts without a directory argument.
@@ -92,9 +95,7 @@ opens, Esc closes.
 
 ## Open
 
-10. Folder colour in the text-only grid (`renderGridText`).
 11. Separator line with the folder name at the start of each group block.
-12. Tidy the help overlay (`legacy` F-key block) — covered by 16.
 13. Negative `inflight_total` in `loop_heartbeat` — counter bug in
     `internal/genqueue`.
 14. `first_tile` benchmarks (cold / warm cache, large directory).

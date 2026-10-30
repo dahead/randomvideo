@@ -504,11 +504,15 @@ func (a *App) renderGridText(b *strings.Builder) {
 				continue
 			}
 			f := a.files[idx]
-			cell := term.Truncate(f.Title, cellW-2)
-			cell = " " + cell
-			cell = term.PadRight(cell, cellW)
+			title := f.Title
+			if a.isMarked(f.Path) {
+				title = markGlyph + title
+			}
+			cell := term.PadRight(" "+term.Truncate(title, cellW-2), cellW)
 			if idx == a.cursor {
 				cell = accentB(cell)
+			} else if c := subdirColor(f.Dir); c != "" {
+				cell = c + cell + styleReset
 			}
 			line.WriteString(cell)
 		}

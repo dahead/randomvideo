@@ -125,7 +125,9 @@ are ordered by path, and the active sort applies inside every block.
 Creation time is the file system's birth time (statx); where the file
 system does not record one, the modification time is used. In the grid, files from a
 subdirectory get a frame in that folder's colour (stable per path);
-files in the scanned directory itself have none.
+files in the scanned directory itself have none. The text-only grid
+(terminals without kitty graphics) shows the file name in that colour
+instead.
 
 The filter matches file names. Prefixed with `//` it matches the
 subdirectory path instead: `//holiday` keeps every file below a folder
