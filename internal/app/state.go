@@ -28,10 +28,14 @@ const (
 )
 
 const (
-	sortNameAsc  = "name-asc"
-	sortNameDesc = "name-desc"
-	sortDateAsc  = "modified-asc"
-	sortDateDesc = "modified-desc"
+	sortNameAsc     = "name-asc"
+	sortNameDesc    = "name-desc"
+	sortDateAsc     = "modified-asc"
+	sortDateDesc    = "modified-desc"
+	sortCreatedAsc  = "created-asc"
+	sortCreatedDesc = "created-desc"
+	sortSizeAsc     = "size-asc"
+	sortSizeDesc    = "size-desc"
 )
 
 const (
@@ -50,6 +54,8 @@ type Item struct {
 	Path    string
 	Title   string
 	ModTime time.Time
+	Created time.Time
+	Size    int64
 	// Dir is the file's directory relative to rootPath, "" for the root.
 	Dir string
 }
@@ -292,21 +298,6 @@ func (a *App) animationFrameDue(now time.Time) bool {
 	return false
 }
 
-func nextSortMode(s string) string {
-	switch s {
-	case sortNameAsc:
-		return sortNameDesc
-	case sortNameDesc:
-		return sortDateAsc
-	case sortDateAsc:
-		return sortDateDesc
-	case sortDateDesc:
-		return sortNameAsc
-	default:
-		return sortNameAsc
-	}
-}
-
 func sortLabel(s string) string {
 	switch s {
 	case sortNameAsc:
@@ -317,6 +308,14 @@ func sortLabel(s string) string {
 		return "modified asc"
 	case sortDateDesc:
 		return "modified desc"
+	case sortCreatedAsc:
+		return "created asc"
+	case sortCreatedDesc:
+		return "created desc"
+	case sortSizeAsc:
+		return "size asc"
+	case sortSizeDesc:
+		return "size desc"
 	}
 	return "unsorted"
 }

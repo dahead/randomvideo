@@ -23,6 +23,8 @@ type Data struct {
 	Files      []string             `json:"files"`
 	Thumbnails map[string]string    `json:"thumbnails,omitempty"`
 	ModTimes   map[string]time.Time `json:"mod_times,omitempty"`
+	Created    map[string]time.Time `json:"created,omitempty"`
+	Sizes      map[string]int64     `json:"sizes,omitempty"`
 	LastScan   time.Time            `json:"last_scan"`
 }
 

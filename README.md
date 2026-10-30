@@ -85,7 +85,7 @@ Every action has one key; the few aliases are listed in brackets.
 | `Enter`            | Open selected file                                |
 | `F11` (`f`)        | Fullscreen HD preview                             |
 | `Space`            | Open a random file and select it                  |
-| `N`                | Start a new random round                          |
+| `u`                | Start a new random round                          |
 | `p`                | Recently drawn random files (popup)               |
 | `P`                | Reopen the last random file                       |
 | `Tab`              | Toggle grid / list view                           |
@@ -95,11 +95,14 @@ Every action has one key; the few aliases are listed in brackets.
 | `a`                | Toggle animated GIF previews                      |
 | `i`                | Show / hide the key hint line (hidden at start)   |
 | `/`                | Filter the file list                              |
-| `c`                | Open another directory (path input)               |
-| `C`                | Recent directories                                |
+| `o`                | Open another directory (path input)               |
+| `O`                | Recent directories                                |
 | `F5` (`r`)         | Rescan current directory                          |
-| `s`                | Cycle sort: name / modified, asc / desc           |
-| `S`                | Group by folder: off / root first / subdirs first |
+| `n` / `N`          | Sort by name, ascending / descending              |
+| `m` / `M`          | Sort by modification time, asc / desc             |
+| `c` / `C`          | Sort by creation time, asc / desc                 |
+| `s` / `S`          | Sort by size, asc / desc                          |
+| `d` / `D`          | Root files first / subdirectory files first; the same key again turns grouping off |
 | `z`                | Shuffle the list                                  |
 | `Del`              | Move to trash (with confirm)                      |
 | `Shift+Del`        | Delete permanently (with confirm)                 |
@@ -110,14 +113,16 @@ Every action has one key; the few aliases are listed in brackets.
 Random open draws from the current (filtered) view, by default videos
 only (`random_pool`). Within a directory no file is drawn twice until
 every eligible file has been drawn; then a new round starts on its own,
-or earlier with `N`. The last `random_history_len` draws are kept for
+or earlier with `u`. The last `random_history_len` draws are kept for
 the session: `p` lists them (arrows select, `Enter` opens), `P`
 reopens the newest.
 
-Folder grouping (`S`) puts files of the scanned directory before or
+Folder grouping (`d` / `D`) puts files of the scanned directory before or
 after its subdirectories; each subdirectory forms its own block, blocks
-are ordered by path, and the `s` sort applies inside every block. The
-grouping starts off and is not persisted. In the grid, files from a
+are ordered by path, and the active sort applies inside every block.
+
+Creation time is the file system's birth time (statx); where the file
+system does not record one, the modification time is used. In the grid, files from a
 subdirectory get a frame in that folder's colour (stable per path);
 files in the scanned directory itself have none.
 
@@ -135,13 +140,13 @@ The shortcut overlay (`F1`) scrolls with the arrow keys, `PgUp`/`PgDn`
 and `Home`/`End` when it is taller than the terminal; any other key
 closes it.
 
-In the recent-directories popup (`C` / app start):
+In the recent-directories popup (`O` / app start):
 
 | Key         | Action                                             |
 |-------------|----------------------------------------------------|
 | `Del`       | Remove the highlighted entry                       |
 | `Shift+Del` | Clear the whole history (asks for `y/N` confirm)   |
-| `c`         | Enter a path instead                               |
+| `o`         | Enter a path instead                               |
 
 ## Top-right LEDs
 
@@ -268,7 +273,7 @@ defaults and forward-migrated when the binary upgrades.
 | `random_pool`        | videos  | what `Space` draws from: `videos`, `images` or `all` |
 | `random_history_len` | 20      | random draws kept for `p` / `P` (session only) |
 | `startup_dir`        | picker  | start without a directory argument: `picker` (recent-directories list), `last` (most recent directory) or an absolute path |
-| `sort_mode`, `group_mode`, `view`, `grid_cols`, `grid_rows`, `show_footer` | – | view state, written by rv whenever `s`, `S`, `Tab`, `+ - [ ] { }` or `i` change it |
+| `sort_mode`, `group_mode`, `view`, `grid_cols`, `grid_rows`, `show_footer` | – | view state, written by rv whenever a sort key, `d`/`D`, `Tab`, `+ - [ ] { }` or `i` change it |
 | `thumb_cache_gb`     | 2       | total .jpg cache cap (oldest mtime evicted)    |
 | `gif_cache_gb`       | 5       | total .gif cache cap                           |
 

@@ -3,6 +3,7 @@ package app
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestRelDir(t *testing.T) {
@@ -57,5 +58,44 @@ func TestSubdirColor(t *testing.T) {
 	}
 	if subdirColor("x/y") != subdirColor("x/y") || subdirColor("x/y") == "" {
 		t.Error("subdir colour must be stable and non-empty")
+	}
+}
+
+func TestSortItemsSizeAndCreated(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	items := []Item{
+		{Path: "a", Size: 30, Created: t0.Add(2 * time.Second)},
+		{Path: "b", Size: 10, Created: t0},
+		{Path: "c", Size: 20, Created: t0.Add(time.Second)},
+	}
+	order := func(mode string) string {
+		sortItems(items, mode, groupOff)
+		out := ""
+		for _, it := range items {
+			out += it.Path
+		}
+		return out
+	}
+	for mode, want := range map[string]string{
+		sortSizeAsc: "bca", sortSizeDesc: "acb",
+		sortCreatedAsc: "bca", sortCreatedDesc: "acb",
+	} {
+		if got := order(mode); got != want {
+			t.Errorf("%s: got %s, want %s", mode, got, want)
+		}
+	}
+}
+
+func TestToggleGroupMode(t *testing.T) {
+	a := &App{}
+	for _, step := range []struct{ key, want string }{
+		{groupRootFirst, groupRootFirst},
+		{groupSubdirFirst, groupSubdirFirst},
+		{groupSubdirFirst, groupOff},
+	} {
+		a.toggleGroupMode(step.key)
+		if a.groupMode != step.want {
+			t.Fatalf("after %s: got %q, want %q", step.key, a.groupMode, step.want)
+		}
 	}
 }

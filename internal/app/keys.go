@@ -180,7 +180,7 @@ func (a *App) handleHistoryKey(e term.KeyEvent) bool {
 		}
 		a.mode = a.prevMode
 		return false
-	case "c":
+	case "o":
 		a.mode = modeDirInput
 		a.dirInputValue = ""
 		a.dirInputCursor = 0
@@ -360,12 +360,14 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 		a.searchInput = ""
 		a.searchCursorPos = 0
 		a.startScan("")
-	case actSort:
-		a.sortMode = nextSortMode(a.sortMode)
+	case actSortNameAsc, actSortNameDesc, actSortDateAsc, actSortDateDesc,
+		actSortCreatedAsc, actSortCreatedDesc, actSortSizeAsc, actSortSizeDesc:
+		a.sortMode = sortModeFor[act]
 		a.applySort()
-	case actGroup:
-		a.groupMode = nextGroupMode(a.groupMode)
-		a.applySort()
+	case actGroupRootFirst:
+		a.toggleGroupMode(groupRootFirst)
+	case actGroupSubdirFirst:
+		a.toggleGroupMode(groupSubdirFirst)
 	case actShuffle:
 		a.shuffle()
 

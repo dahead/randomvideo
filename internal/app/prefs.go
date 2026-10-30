@@ -15,24 +15,33 @@ const (
 // persistedActions are the browse actions whose result is saved to
 // config.json, so the next start shows the same view.
 var persistedActions = map[action]bool{
-	actSort:         true,
-	actGroup:        true,
-	actToggleView:   true,
-	actZoomIn:       true,
-	actZoomOut:      true,
-	actColsDecr:     true,
-	actColsIncr:     true,
-	actRowsDecr:     true,
-	actRowsIncr:     true,
-	actToggleFooter: true,
-	actToggleGif:    true,
+	actSortNameAsc:      true,
+	actSortNameDesc:     true,
+	actSortDateAsc:      true,
+	actSortDateDesc:     true,
+	actSortCreatedAsc:   true,
+	actSortCreatedDesc:  true,
+	actSortSizeAsc:      true,
+	actSortSizeDesc:     true,
+	actGroupRootFirst:   true,
+	actGroupSubdirFirst: true,
+	actToggleView:       true,
+	actZoomIn:           true,
+	actZoomOut:          true,
+	actColsDecr:         true,
+	actColsIncr:         true,
+	actRowsDecr:         true,
+	actRowsIncr:         true,
+	actToggleFooter:     true,
+	actToggleGif:        true,
 }
 
 // loadViewPrefs applies the view state saved in the config. Unknown or
 // out-of-range values keep the built-in defaults.
 func (a *App) loadViewPrefs() {
 	switch a.cfg.SortMode {
-	case sortNameAsc, sortNameDesc, sortDateAsc, sortDateDesc:
+	case sortNameAsc, sortNameDesc, sortDateAsc, sortDateDesc,
+		sortCreatedAsc, sortCreatedDesc, sortSizeAsc, sortSizeDesc:
 		a.sortMode = a.cfg.SortMode
 	}
 	switch a.cfg.GroupMode {

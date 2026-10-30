@@ -4,22 +4,30 @@ Decision ledger for the improvements agreed on 2026-10-30.
 
 ## Done
 
-Items 1–7, 16 and 17 were built on 2026-10-30.
+Items 1–8, 16 and 17 were built on 2026-10-30.
 
 1. Footer key hint: `SPC:random` as first entry; hidden by default,
    toggled with `i`; persisted since item 7.
 2. Random pool: videos only by default. Config field `random_pool`:
    `videos` (default), `images`, `all`.
 3. Random without repetition, per directory. A new round starts when
-   every file has been drawn, or on `N`.
+   every file has been drawn, or on `u`.
 4. Random open moves the cursor to the drawn file.
 5. Random history: `p` opens a popup of the last drawn files (arrows
    select, Enter opens), `P` reopens the last one. Length from config
    `random_history_len` (default 20); session only, not persisted.
+   New round: `u` (Shift+Space was rejected: it needs the kitty
+   keyboard protocol in report-all-keys mode, which also turns Ctrl+c
+   into an escape code and breaks the emergency exit).
 6. Filter: plain text matches file names; `//text` matches the
    subdirectory path.
 7. Persist globally in config.json: sort, grouping, grid / list, grid
    columns and rows, key hint line, GIF on/off. Saved on every change.
+8. One key per sort criterion, lower case ascending, upper case
+   descending: `n` name, `m` modified, `c` created (statx birth time,
+   falls back to mtime), `s` size. Sort by video length was dropped.
+   Grouping moved to `d` / `D` (same key again: off), directories to
+   `o` / `O`.
 16. Unified key scheme (see below).
 17. `startup_dir`: `picker` (default), `last` or a fixed path; used when
     rv starts without a directory argument.
@@ -45,14 +53,18 @@ Browse mode:
 | Del | move to trash (confirm) | |
 | Shift+Del | delete permanently (confirm) | |
 | Space | random file | |
-| N | new random round | |
+| u | new random round | |
 | p / P | random history popup / reopen last | |
 | / | filter | |
-| s / S | cycle sort / cycle folder grouping | |
+| n / N | sort by name asc / desc | |
+| m / M | sort by modified asc / desc | |
+| c / C | sort by created asc / desc | |
+| s / S | sort by size asc / desc | |
+| d / D | root / subdirectory files first (again: off) | |
 | z | shuffle | |
 | F5 | rescan | r |
 | F11 | fullscreen preview | f |
-| c / C | open directory by path / recent directories | |
+| o / O | open directory by path / recent directories | |
 | a | toggle GIF previews | |
 | i | toggle footer key hint | |
 | Tab | grid / list | |
@@ -69,13 +81,12 @@ Removed: F2–F4, F6–F10, F12, `?`, `h j k l`, `g G`, `o`, `x X`, `H`,
 
 Modals: delete confirm Enter/`y` = yes, Esc/`n` = no. Recent
 directories: arrows select, Enter opens, Del removes an entry,
-Shift+Del clears all, `c` path input, Esc back. Fullscreen preview:
+Shift+Del clears all, `o` path input, Esc back. Fullscreen preview:
 arrows step, Esc or F11 closes. Random history: arrows select, Enter
 opens, Esc closes.
 
 ## Open
 
-8. Sort by file size and by video duration.
 9. Multi-select for delete / move.
 10. Folder colour in the text-only grid (`renderGridText`).
 11. Separator line with the folder name at the start of each group block.

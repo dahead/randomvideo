@@ -4,34 +4,42 @@ package app
 type action string
 
 const (
-	actNone          action = ""
-	actQuit          action = "quit"
-	actHelp          action = "help"
-	actZoomIn        action = "zoom-in"
-	actZoomOut       action = "zoom-out"
-	actColsDecr      action = "cols-decr"
-	actColsIncr      action = "cols-incr"
-	actRowsDecr      action = "rows-decr"
-	actRowsIncr      action = "rows-incr"
-	actToggleView    action = "toggle-view"
-	actToggleGif     action = "toggle-gif"
-	actToggleFooter  action = "toggle-footer"
-	actFilter        action = "filter"
-	actDirInput      action = "dir-input"
-	actRecentDirs    action = "recent-dirs"
-	actRescan        action = "rescan"
-	actSort          action = "sort"
-	actGroup         action = "group"
-	actShuffle       action = "shuffle"
-	actRandom        action = "random"
-	actRandomReset   action = "random-reset"
-	actRandomHistory action = "random-history"
-	actRandomRepeat  action = "random-repeat"
-	actOpen          action = "open"
-	actFullscreen    action = "fullscreen"
-	actTrash         action = "trash"
-	actDelete        action = "delete"
-	actBack          action = "back"
+	actNone             action = ""
+	actQuit             action = "quit"
+	actHelp             action = "help"
+	actZoomIn           action = "zoom-in"
+	actZoomOut          action = "zoom-out"
+	actColsDecr         action = "cols-decr"
+	actColsIncr         action = "cols-incr"
+	actRowsDecr         action = "rows-decr"
+	actRowsIncr         action = "rows-incr"
+	actToggleView       action = "toggle-view"
+	actToggleGif        action = "toggle-gif"
+	actToggleFooter     action = "toggle-footer"
+	actFilter           action = "filter"
+	actDirInput         action = "dir-input"
+	actRecentDirs       action = "recent-dirs"
+	actRescan           action = "rescan"
+	actSortNameAsc      action = "sort-name-asc"
+	actSortNameDesc     action = "sort-name-desc"
+	actSortDateAsc      action = "sort-modified-asc"
+	actSortDateDesc     action = "sort-modified-desc"
+	actSortCreatedAsc   action = "sort-created-asc"
+	actSortCreatedDesc  action = "sort-created-desc"
+	actSortSizeAsc      action = "sort-size-asc"
+	actSortSizeDesc     action = "sort-size-desc"
+	actGroupRootFirst   action = "group-root-first"
+	actGroupSubdirFirst action = "group-subdir-first"
+	actShuffle          action = "shuffle"
+	actRandom           action = "random"
+	actRandomReset      action = "random-reset"
+	actRandomHistory    action = "random-history"
+	actRandomRepeat     action = "random-repeat"
+	actOpen             action = "open"
+	actFullscreen       action = "fullscreen"
+	actTrash            action = "trash"
+	actDelete           action = "delete"
+	actBack             action = "back"
 )
 
 // keymap binds each action to exactly one primary key; aliases holds
@@ -68,14 +76,22 @@ var browseKeys = keymap{
 		"a":            actToggleGif,
 		"i":            actToggleFooter,
 		"/":            actFilter,
-		"c":            actDirInput,
-		"C":            actRecentDirs,
+		"o":            actDirInput,
+		"O":            actRecentDirs,
 		"f5":           actRescan,
-		"s":            actSort,
-		"S":            actGroup,
+		"n":            actSortNameAsc,
+		"N":            actSortNameDesc,
+		"m":            actSortDateAsc,
+		"M":            actSortDateDesc,
+		"c":            actSortCreatedAsc,
+		"C":            actSortCreatedDesc,
+		"s":            actSortSizeAsc,
+		"S":            actSortSizeDesc,
+		"d":            actGroupRootFirst,
+		"D":            actGroupSubdirFirst,
 		"z":            actShuffle,
 		" ":            actRandom,
-		"N":            actRandomReset,
+		"u":            actRandomReset,
 		"p":            actRandomHistory,
 		"P":            actRandomRepeat,
 		"enter":        actOpen,
@@ -101,4 +117,17 @@ var previewKeys = keymap{
 	aliases: map[string]action{
 		"f": actFullscreen,
 	},
+}
+
+// sortModeFor maps each sort action to its sort mode: lower case keys
+// sort ascending, upper case descending.
+var sortModeFor = map[action]string{
+	actSortNameAsc:     sortNameAsc,
+	actSortNameDesc:    sortNameDesc,
+	actSortDateAsc:     sortDateAsc,
+	actSortDateDesc:    sortDateDesc,
+	actSortCreatedAsc:  sortCreatedAsc,
+	actSortCreatedDesc: sortCreatedDesc,
+	actSortSizeAsc:     sortSizeAsc,
+	actSortSizeDesc:    sortSizeDesc,
 }

@@ -96,12 +96,9 @@ func FindConcurrent(ctx context.Context, root, term string, results chan<- Resul
 				continue
 			}
 
-			var mtime time.Time
-			if info, ierr := e.Info(); ierr == nil {
-				mtime = info.ModTime()
-			}
+			size, mtime, created, _ := statFile(fullPath)
 			select {
-			case results <- Result{Title: fn, Path: fullPath, ModTime: mtime}:
+			case results <- Result{Title: fn, Path: fullPath, ModTime: mtime, Created: created, Size: size}:
 			case <-ctx.Done():
 				return
 			}

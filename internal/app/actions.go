@@ -32,6 +32,14 @@ func sortItems(items []Item, sortMode, groupMode string) {
 			return x.ModTime.Before(y.ModTime)
 		case sortDateDesc:
 			return x.ModTime.After(y.ModTime)
+		case sortCreatedAsc:
+			return x.Created.Before(y.Created)
+		case sortCreatedDesc:
+			return x.Created.After(y.Created)
+		case sortSizeAsc:
+			return x.Size < y.Size
+		case sortSizeDesc:
+			return x.Size > y.Size
 		}
 		return false
 	})

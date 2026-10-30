@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Folder grouping modes, cycled with S. Grouping is independent of the
+// Folder grouping modes, set with d / D. Grouping is independent of the
 // sort mode: it decides which block a file belongs to, sortMode orders
 // the files inside each block.
 const (
@@ -15,15 +15,15 @@ const (
 	groupSubdirFirst = "subdir-first"
 )
 
-func nextGroupMode(g string) string {
-	switch g {
-	case groupOff:
-		return groupRootFirst
-	case groupRootFirst:
-		return groupSubdirFirst
-	default:
-		return groupOff
+// toggleGroupMode switches to g, or turns grouping off when g is
+// already active.
+func (a *App) toggleGroupMode(g string) {
+	if a.groupMode == g {
+		a.groupMode = groupOff
+	} else {
+		a.groupMode = g
 	}
+	a.applySort()
 }
 
 func groupLabel(g string) string {

@@ -7,4 +7,6 @@ type Result struct {
 	Title   string
 	Path    string
 	ModTime time.Time
+	Created time.Time
+	Size    int64
 }

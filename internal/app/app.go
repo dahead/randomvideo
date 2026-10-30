@@ -387,7 +387,8 @@ func (a *App) loadCachedFiles() {
 	a.files = a.files[:0]
 	for _, p := range c.Files {
 		mt := c.ModTimes[p]
-		a.files = append(a.files, newItem(a.rootPath, p, filepath.Base(p), Item{ModTime: mt}))
+		a.files = append(a.files, newItem(a.rootPath, p, filepath.Base(p),
+			Item{ModTime: mt, Created: c.Created[p], Size: c.Sizes[p]}))
 	}
 	a.applySort()
 	a.allFiles = append([]Item(nil), a.files...)
@@ -464,7 +465,7 @@ func (a *App) cancelBackgroundCache() {
 // stream in at the end of the slice; handleScanComplete flips the version
 // once at the end (after sort) to trigger the final repaint.
 func (a *App) handleScanResult(r scan.Result) {
-	it := newItem(a.rootPath, r.Path, r.Title, Item{ModTime: r.ModTime})
+	it := newItem(a.rootPath, r.Path, r.Title, Item{ModTime: r.ModTime, Created: r.Created, Size: r.Size})
 	if a.scanStreaming {
 		a.files = append(a.files, it)
 		return
@@ -682,16 +683,26 @@ func waitForViewportGifs(ctx context.Context, p *genqueue.Pool) {
 func (a *App) persistCache() {
 	paths := make([]string, len(a.allFiles))
 	mtimes := make(map[string]time.Time)
+	created := make(map[string]time.Time)
+	sizes := make(map[string]int64)
 	for i, f := range a.allFiles {
 		paths[i] = f.Path
 		if !f.ModTime.IsZero() {
 			mtimes[f.Path] = f.ModTime
+		}
+		if !f.Created.IsZero() {
+			created[f.Path] = f.Created
+		}
+		if f.Size > 0 {
+			sizes[f.Path] = f.Size
 		}
 	}
 	c := &cache.Data{
 		RootPath: a.rootPath,
 		Files:    paths,
 		ModTimes: mtimes,
+		Created:  created,
+		Sizes:    sizes,
 		LastScan: time.Now(),
 	}
 	if err := cache.Save(c); err != nil {

@@ -449,7 +449,7 @@ func (a *App) footerHint() string {
 	return hk("SPC") + dimStyle(":random  ") +
 		hk("ENTR") + dimStyle(":open  ") +
 		hk("/") + dimStyle(":filter  ") +
-		hk("c") + dimStyle(":dir  ") +
+		hk("o") + dimStyle(":dir  ") +
 		hk("+") + dimStyle("/") + hk("-") + dimStyle(":zoom  ") +
 		hk("TAB") + dimStyle(":view  ") +
 		hk("F1") + dimStyle(":help  ") +
@@ -1100,7 +1100,7 @@ func (a *App) renderHistory(b *strings.Builder) {
 		hk("↑") + dimStyle("/") + hk("↓") + dimStyle(" navigate   ") +
 		hk("DEL") + dimStyle(" remove   ") +
 		hk("S+DEL") + dimStyle(" clear   ") +
-		hk("c") + dimStyle(" new path   ") +
+		hk("o") + dimStyle(" new path   ") +
 		hk("ESC") + dimStyle(" back")
 
 	inner := a.cardInnerWidth()
@@ -1112,7 +1112,7 @@ func (a *App) renderHistory(b *strings.Builder) {
 		// explicit so they don't see a half-empty card.
 		lines = append(lines, dimStyle("No recent directories yet."))
 		lines = append(lines, "")
-		lines = append(lines, dimStyle("Press ")+hk("c")+dimStyle(" to enter a path."))
+		lines = append(lines, dimStyle("Press ")+hk("o")+dimStyle(" to enter a path."))
 	} else {
 		lines = append(lines, dimStyle(fmt.Sprintf("  Pick a recent directory  (%d)", len(a.historyDirs))))
 		// Numbered list with full-row reverse-video highlight on the
@@ -1554,7 +1554,7 @@ func shortcutGroups() []shortcutGroup {
 		}},
 		{"random", [][2]string{
 			{"SPACE", "Open a random file (no repeats)"},
-			{"N", "Start a new random round"},
+			{"u", "Start a new random round"},
 			{"p", "Recently drawn random files"},
 			{"P", "Reopen the last random file"},
 		}},
@@ -1566,14 +1566,19 @@ func shortcutGroups() []shortcutGroup {
 			{"a", "Toggle animated GIF previews"},
 			{"i", "Show / hide the key hint line"},
 		}},
-		{"directory", [][2]string{
-			{"/", "Filter the file list"},
-			{"c", "Open another directory"},
-			{"C", "Recent directories"},
-			{"F5 (r)", "Rescan current directory"},
-			{"s", "Cycle sort: name / modified, asc / desc"},
-			{"S", "Group by folder: off / root first / subdirs first"},
+		{"sort", [][2]string{
+			{"n N", "Name ascending / descending"},
+			{"m M", "Modified ascending / descending"},
+			{"c C", "Created ascending / descending"},
+			{"s S", "Size ascending / descending"},
+			{"d D", "Root / subdirectory files first (again: off)"},
 			{"z", "Shuffle the list"},
+		}},
+		{"directory", [][2]string{
+			{"/", "Filter by name (//text: by folder path)"},
+			{"o", "Open another directory"},
+			{"O", "Recent directories"},
+			{"F5 (r)", "Rescan current directory"},
 		}},
 		{"files", [][2]string{
 			{"DEL", "Move to trash (with confirm)"},
