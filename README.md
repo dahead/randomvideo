@@ -94,13 +94,21 @@ F-key-only scheme is kept as aliases.
 | `H`                | Recent directories (`F7`)                         |
 | `r`                | Rescan current directory (`F5`)                   |
 | `s`                | Cycle sort: name / modified, asc / desc (`F11`)   |
+| `S`                | Group by folder: off / root first / subdirs first |
 | `z`                | Shuffle the list (`F10`)                          |
-| `R`                | Open a random file (`F9`)                         |
+| `Space`, `R`       | Open a random file (`F9`)                         |
 | `x`, `Del`         | Move to trash (with confirm)                      |
 | `X`, `Shift+Del`   | Delete permanently (with confirm)                 |
 | `?`, `F1`          | Toggle the shortcut overlay                       |
 | `Esc`              | Clear an active filter / close a modal            |
 | `q`, `Ctrl+C`      | Quit (`Ctrl+C` works even if the UI is stuck)     |
+
+Folder grouping (`S`) puts files of the scanned directory before or
+after its subdirectories; each subdirectory forms its own block, blocks
+are ordered by path, and the `s` sort applies inside every block. The
+grouping starts off and is not persisted. In the grid, files from a
+subdirectory get a frame in that folder's colour (stable per path);
+files in the scanned directory itself have none.
 
 `Esc` never quits — it only clears a filter or closes a modal.
 
@@ -240,6 +248,7 @@ defaults and forward-migrated when the binary upgrades.
 | `gif_max_frames`     | 5       | frames in the lo gif (fast first paint)        |
 | `gif_hi_enabled`     | true    | also generate a smoother hi gif as upgrade     |
 | `gif_max_frames_hi`  | 10      | frames in the hi gif (in-place upgrade)        |
+| `color_subdir_names` | false   | tint list-view names with their subdirectory's colour |
 | `thumb_cache_gb`     | 2       | total .jpg cache cap (oldest mtime evicted)    |
 | `gif_cache_gb`       | 5       | total .gif cache cap                           |
 

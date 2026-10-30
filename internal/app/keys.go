@@ -414,10 +414,14 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 		a.sortMode = nextSortMode(a.sortMode)
 		a.applySort()
 		return false
+	case "S":
+		a.groupMode = nextGroupMode(a.groupMode)
+		a.applySort()
+		return false
 	case "z", "f10":
 		a.shuffle()
 		return false
-	case "R", "f9":
+	case " ", "R", "f9":
 		a.openRandom()
 		return false
 

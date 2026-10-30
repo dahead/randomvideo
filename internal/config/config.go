@@ -144,6 +144,10 @@ type AppConfig struct {
 	// changes).
 	GifMaxFramesHi int `json:"gif_max_frames_hi"`
 
+	// ColorSubdirNames tints file names in the list view with the
+	// colour of their subdirectory. Grid frames are always tinted.
+	ColorSubdirNames bool `json:"color_subdir_names"`
+
 	// Disk caches: total bytes for thumbnail / gif files in
 	// ~/.rv_cache/thumbs. When a cap is exceeded after a write, the
 	// oldest files (mtime) are evicted by cache.EnforceLimits. Set
@@ -318,6 +322,7 @@ func Load() AppConfig {
 		logger.F("gif_max_frames", cfg.GifMaxFrames),
 		logger.F("gif_hi_enabled", cfg.GifHiEnabled),
 		logger.F("gif_max_frames_hi", cfg.GifMaxFramesHi),
+		logger.F("color_subdir_names", cfg.ColorSubdirNames),
 		logger.F("thumb_cache_gb", cfg.ThumbCacheGB),
 		logger.F("gif_cache_gb", cfg.GifCacheGB),
 		logger.F("video_extensions", cfg.VideoExtensions),

@@ -12,13 +12,17 @@ import (
 	"randomvideo/internal/osutil"
 )
 
-// sortItems orders items in place according to sortMode.
-func sortItems(items []Item, sortMode string) {
+// sortItems orders items in place: by folder block when groupMode is
+// set, then by sortMode inside each block.
+func sortItems(items []Item, sortMode, groupMode string) {
 	if len(items) <= 1 {
 		return
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		x, y := items[i], items[j]
+		if less, decided := groupLess(x, y, groupMode); decided {
+			return less
+		}
 		switch sortMode {
 		case sortNameAsc:
 			return strings.ToLower(x.Title) < strings.ToLower(y.Title)
@@ -38,7 +42,7 @@ func (a *App) applySort() {
 	if len(a.files) <= 1 {
 		return
 	}
-	sortItems(a.files, a.sortMode)
+	sortItems(a.files, a.sortMode, a.groupMode)
 	a.clampCursor()
 	a.adjustListOffset()
 	a.invalidateGrid()
@@ -65,7 +69,7 @@ func filterItems(items []Item, text string) []Item {
 func (a *App) applyFilter(text string) {
 	a.filterText = strings.TrimSpace(text)
 	next := filterItems(a.allFiles, a.filterText)
-	sortItems(next, a.sortMode)
+	sortItems(next, a.sortMode, a.groupMode)
 
 	same := len(next) == len(a.files)
 	if same {

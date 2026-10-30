@@ -383,11 +383,7 @@ func (a *App) loadCachedFiles() {
 	a.files = a.files[:0]
 	for _, p := range c.Files {
 		mt := c.ModTimes[p]
-		a.files = append(a.files, Item{
-			Path:    p,
-			Title:   filepath.Base(p),
-			ModTime: mt,
-		})
+		a.files = append(a.files, newItem(a.rootPath, p, filepath.Base(p), Item{ModTime: mt}))
 	}
 	a.applySort()
 	a.allFiles = append([]Item(nil), a.files...)
@@ -464,7 +460,7 @@ func (a *App) cancelBackgroundCache() {
 // stream in at the end of the slice; handleScanComplete flips the version
 // once at the end (after sort) to trigger the final repaint.
 func (a *App) handleScanResult(r scan.Result) {
-	it := Item{Path: r.Path, Title: r.Title, ModTime: r.ModTime}
+	it := newItem(a.rootPath, r.Path, r.Title, Item{ModTime: r.ModTime})
 	if a.scanStreaming {
 		a.files = append(a.files, it)
 		return
@@ -499,7 +495,7 @@ func (a *App) handleScanComplete() {
 		a.scanBuf = nil
 	}
 	a.masterFromScan = true
-	sortItems(a.allFiles, a.sortMode)
+	sortItems(a.allFiles, a.sortMode, a.groupMode)
 	a.persistCache()
 	a.files = filterItems(a.allFiles, a.filterText)
 	a.applySort()

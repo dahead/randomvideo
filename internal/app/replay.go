@@ -261,6 +261,8 @@ func keySequence(name string) (string, bool) {
 		return "\x1b", true
 	case "tab":
 		return "\t", true
+	case "space":
+		return " ", true
 	case "backspace":
 		return "\x7f", true
 	case "delete":

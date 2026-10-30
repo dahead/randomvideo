@@ -399,7 +399,7 @@ func (a *App) renderList(b *strings.Builder) {
 	header := fmt.Sprintf("%s  %s  %s%s",
 		accentB("LIST"),
 		fmt.Sprintf("[%d/%d]", a.cursor+1, max(len(a.files), 0)),
-		section("sort"), dimStyle(" ")+cyanS(sortLabel(a.sortMode)),
+		section("sort"), dimStyle(" ")+cyanS(a.sortHeaderLabel()),
 	)
 	if a.loading {
 		header += "  " + scanPulse(a.scanFound())
@@ -421,6 +421,8 @@ func (a *App) renderList(b *strings.Builder) {
 		if idx == a.cursor {
 			marker = accent("[>] ")
 			row = accentB(f.Title)
+		} else if c := subdirColor(f.Dir); c != "" && a.cfg.ColorSubdirNames {
+			row = c + f.Title + styleReset
 		}
 		modStr := ""
 		if !f.ModTime.IsZero() {
@@ -685,19 +687,25 @@ func (a *App) placePixels(b *strings.Builder, transmit string, id uint32, pxW, p
 
 // drawCellChrome paints everything about a cell that is text: the frame
 // row, the two margin columns and the label row. The selected cell gets
-// a closed accent box whose bottom edge carries the filename; every
-// other cell gets blanks in the same positions, which is what erases
-// the frame when the cursor moves away.
-func (a *App) drawCellChrome(b *strings.Builder, cellX, cellY int, g gridGeom, title string, selected bool) {
+// a closed accent box whose bottom edge carries the filename; a file
+// from a subdirectory gets the same box in its folder colour (dirColor);
+// every other cell gets blanks in the same positions, which is what
+// erases the frame when the cursor moves away.
+func (a *App) drawCellChrome(b *strings.Builder, cellX, cellY int, g gridGeom, title string, selected bool, dirColor string) {
 	w := g.cellW
-	if selected {
+	if selected || dirColor != "" {
+		edge, label := accent, accentB
+		if !selected {
+			edge = func(s string) string { return dirColor + s + styleReset }
+			label = edge
+		}
 		b.WriteString(term.MoveTo(cellY, cellX))
-		b.WriteString(accent("┌" + strings.Repeat("─", w-2) + "┐"))
+		b.WriteString(edge("┌" + strings.Repeat("─", w-2) + "┐"))
 		for r := 1; r <= g.imgRows; r++ {
 			b.WriteString(term.MoveTo(cellY+r, cellX))
-			b.WriteString(accent("│"))
+			b.WriteString(edge("│"))
 			b.WriteString(term.MoveTo(cellY+r, cellX+w-1))
-			b.WriteString(accent("│"))
+			b.WriteString(edge("│"))
 		}
 		// Bottom edge with the filename inlined: └─ name ────┘
 		name := term.Truncate(title, w-5)
@@ -706,7 +714,7 @@ func (a *App) drawCellChrome(b *strings.Builder, cellX, cellY int, g gridGeom, t
 			fill = 0
 		}
 		b.WriteString(term.MoveTo(cellY+g.cellRowH-1, cellX))
-		b.WriteString(accentB("└─ " + name + " " + strings.Repeat("─", fill) + "┘"))
+		b.WriteString(label("└─ " + name + " " + strings.Repeat("─", fill) + "┘"))
 		return
 	}
 	b.WriteString(term.MoveTo(cellY, cellX))
@@ -890,7 +898,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 				}
 			}
 
-			a.drawCellChrome(b, cellX, cellY, g, f.Title, idx == a.cursor)
+			a.drawCellChrome(b, cellX, cellY, g, f.Title, idx == a.cursor, subdirColor(f.Dir))
 		}
 	}
 
@@ -903,7 +911,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 func (a *App) writeGridHeader(b *strings.Builder) {
 	header := fmt.Sprintf("%s %dx%d  [%d/%d]  %s %s",
 		accentB("GRID"), a.gridCols, a.gridRows, a.cursor+1, max(len(a.files), 0),
-		section("sort"), cyanS(sortLabel(a.sortMode)),
+		section("sort"), cyanS(a.sortHeaderLabel()),
 	)
 	if a.inlineHDEnabled() {
 		header += "  " + dimStyle("kitty inline")
@@ -1560,8 +1568,9 @@ func shortcutGroups() []shortcutGroup {
 			{"H", "Recent directories"},
 			{"r", "Rescan current directory"},
 			{"s", "Cycle sort: name / modified, asc / desc"},
+			{"S", "Group by folder: off / root first / subdirs first"},
 			{"z", "Shuffle the list"},
-			{"R", "Open a random file"},
+			{"SPC R", "Open a random file"},
 		}},
 		{"files", [][2]string{
 			{"x DEL", "Move to trash (with confirm)"},

@@ -49,6 +49,8 @@ type Item struct {
 	Path    string
 	Title   string
 	ModTime time.Time
+	// Dir is the file's directory relative to rootPath, "" for the root.
+	Dir string
 }
 
 // App holds all UI state plus references to the active scan / terminal.
@@ -102,7 +104,8 @@ type App struct {
 	// back to a non-existent previous mode.
 	initialPicker bool
 
-	sortMode string
+	sortMode  string
+	groupMode string
 
 	deleteTarget    string
 	deletePermanent bool
