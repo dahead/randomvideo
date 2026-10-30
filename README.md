@@ -325,6 +325,10 @@ reaching the terminal.
 grep first_tile /tmp/randomvideo.log
 ```
 
+`scripts/bench-first-tile.sh [dir] [runs]` measures it on a cold and a
+warm cache through the replay harness; results are kept in
+`docs/benchmarks.md`.
+
 ## Replay
 
 ```bash

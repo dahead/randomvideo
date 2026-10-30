@@ -16,6 +16,7 @@ Plain Go, no TUI framework; the terminal layer is hand-rolled.
 go build .                                   # plain build
 ./scripts/build-linux.sh                     # stripped release binary → dist/linux-amd64/rv
 ./scripts/deploy.sh                          # build + install to ~/.local/bin/rv
+./scripts/bench-first-tile.sh [dir] [runs]   # first_tile cold / warm median → docs/benchmarks.md
 go test ./...                                # all tests (currently internal/hd, internal/term)
 go test ./internal/term -run TestName -v     # single test
 go vet ./...
