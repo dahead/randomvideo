@@ -6,7 +6,8 @@
 #   dir   directory to open; default: a generated set of 120 short videos
 #   runs  measurements per cache state (default 5); the median is printed
 #
-# Each run uses its own HOME, so the user's ~/.rv_cache is never touched.
+# Each run uses its own HOME and XDG dirs, so the user's config and cache
+# are never touched.
 # Replay writes the terminal stream to /dev/null: terminal decode and
 # paint time is not part of the number.
 
@@ -33,7 +34,7 @@ printf 'wait 4s\nquit\n' > "$WORK/script.txt"
 
 # first_tile_ms <home> <log>: one replay run, prints first_tile in ms.
 first_tile_ms() {
-    HOME="$1" RV_LOG="$2" "$WORK/rv" --replay --script "$WORK/script.txt" \
+    HOME="$1" XDG_CONFIG_HOME="$1/.config" XDG_CACHE_HOME="$1/.cache" RV_LOG="$2" "$WORK/rv" --replay --script "$WORK/script.txt" \
         --timeout 60s "$DIR" >/dev/null 2>&1 || true
     grep -o '"event":"first_tile"[^}]*' "$2" | grep -o '"ms":[0-9]*' | cut -d: -f2
 }

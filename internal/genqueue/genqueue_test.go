@@ -16,8 +16,8 @@ import (
 // because the fast path skips runFF and runFF is the only other place
 // that marks coverage.
 func TestRequestWarmCacheCountsCoverage(t *testing.T) {
-	// cache.ThumbnailPath/GifPath resolve under $HOME/.rv_cache.
-	t.Setenv("HOME", t.TempDir())
+	// cache.ThumbnailPath/GifPath resolve under $XDG_CACHE_HOME/rv.
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
 	cfg := config.AppConfig{
 		MaxCPUPercent:  50,

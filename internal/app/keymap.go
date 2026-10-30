@@ -16,6 +16,7 @@ const (
 	actToggleView       action = "toggle-view"
 	actToggleGif        action = "toggle-gif"
 	actToggleFooter     action = "toggle-footer"
+	actTheme            action = "theme"
 	actFilter           action = "filter"
 	actDirInput         action = "dir-input"
 	actRecentDirs       action = "recent-dirs"
@@ -76,6 +77,7 @@ var browseKeys = keymap{
 		"tab":          actToggleView,
 		"a":            actToggleGif,
 		"i":            actToggleFooter,
+		"v":            actTheme,
 		"/":            actFilter,
 		"o":            actDirInput,
 		"O":            actRecentDirs,

@@ -59,7 +59,9 @@ popup opens (or the path-input modal if the history is empty).
 rv [flags] <path>
 
 Flags:
-  --config <path>      use <path> instead of ~/.rv_cache/config.json
+  --config <path>      use <path> instead of ~/.config/rv/config.json
+  --theme <name>       use ~/.config/rv/themes/<name>.json and remember it
+  --builtin-theme <name>  use the built-in theme <name> and remember it
   --clear-history      delete the last-directory history and exit
   --headless           run without TUI: scan and exit (for self-tests)
   --replay --script <f>  drive the real UI loop with a virtual TTY
@@ -94,6 +96,7 @@ Every action has one key; the few aliases are listed in brackets.
 | `{` / `}`          | Fewer / more rows                                 |
 | `a`                | Toggle animated GIF previews                      |
 | `i`                | Show / hide the key hint line (hidden at start)   |
+| `v`                | Choose a colour theme (popup)                     |
 | `/`                | Filter the file list                              |
 | `o`                | Open another directory (path input)               |
 | `O`                | Recent directories                                |
@@ -136,7 +139,7 @@ The filter matches file names. Prefixed with `//` it matches the
 subdirectory path instead: `//holiday` keeps every file below a folder
 whose relative path contains `holiday`.
 
-Marked files show a green `●` before their name and are counted in the
+Marked files show a `●` in the theme's `done` colour before their name and are counted in the
 header; marks are dropped when another directory is opened.
 
 `Esc` never quits — it only clears marks, a filter, or closes a modal.
@@ -148,6 +151,9 @@ the list.
 The shortcut overlay (`F1`) scrolls with the arrow keys, `PgUp`/`PgDn`
 and `Home`/`End` when it is taller than the terminal; any other key
 closes it.
+
+In the theme popup (`v`), the arrows select a theme and preview it
+live, `Enter` keeps and saves it, `Esc` restores the previous one.
 
 In the recent-directories popup (`O` / app start):
 
@@ -263,8 +269,10 @@ softer, until the correctly sized encode lands.
 
 ## Configuration
 
-`~/.rv_cache/config.json` is created on first run with sensible
-defaults and forward-migrated when the binary upgrades.
+`~/.config/rv/config.json` (`$XDG_CONFIG_HOME/rv` when set) is created
+on first run with sensible defaults and forward-migrated when the binary
+upgrades. The recent-directories history (`last_dirs.json`) and user
+themes (`themes/`) live in the same directory.
 
 | Field                | Default | Meaning                                        |
 |----------------------|---------|------------------------------------------------|
@@ -284,6 +292,7 @@ defaults and forward-migrated when the binary upgrades.
 | `folder_separators`  | true    | folder name separators between blocks while grouping (`d`/`D`) is on |
 | `startup_dir`        | picker  | start without a directory argument: `picker` (recent-directories list), `last` (most recent directory) or an absolute path |
 | `sort_mode`, `group_mode`, `view`, `grid_cols`, `grid_rows`, `show_footer` | – | view state, written by rv whenever a sort key, `d`/`D`, `Tab`, `+ - [ ] { }` or `i` change it |
+| `theme`, `theme_builtin` | default, true | colour theme: the built-in theme of that name, or `themes/<name>.json` when `theme_builtin` is false; written by `v`, `--theme` and `--builtin-theme` |
 | `thumb_cache_gb`     | 2       | total .jpg cache cap (oldest mtime evicted)    |
 | `gif_cache_gb`       | 5       | total .gif cache cap                           |
 
@@ -292,9 +301,46 @@ next start shows the same sort, grouping, view, grid size, key hint
 line and GIF setting. `rv <dir>` always opens `<dir>`, whatever
 `startup_dir` says.
 
+## Themes
+
+A theme sets six role colours and the subdirectory palette. Built in
+(never stored as files): `default`, `catppuccin-mocha`, `gruvbox-dark`,
+`nord`, `solarized-dark`. A user theme is a JSON file in
+`~/.config/rv/themes/<name>.json`:
+
+```json
+{
+  "accent":    "#ffff00",
+  "secondary": "#00ffff",
+  "muted":     "#8a8a8a",
+  "error":     "#ff00ff",
+  "done":      "#00ff00",
+  "pending":   "#ff0000",
+  "folders":   ["#00afff", "#00ff00", "#ff8700", "#af87ff",
+                "#00ffff", "#d78700", "#87ff87", "#87d7ff"]
+}
+```
+
+| Field       | Used for                                   |
+|-------------|--------------------------------------------|
+| `accent`    | frames, selection, highlights              |
+| `secondary` | section headings, footer                   |
+| `muted`     | hints, paths                               |
+| `error`     | errors, delete confirm                     |
+| `done`      | marks, status LED finished                 |
+| `pending`   | status LED not started                     |
+| `folders`   | subdirectory frames and names, any number  |
+
+Colours are `#rrggbb` and need a truecolor terminal. A missing or
+invalid field keeps the `default` value and is logged as
+`theme_field_invalid`; an unreadable theme falls back to `default`
+entirely. A file may share its name with a built-in theme; the popup
+lists both, the built-in one marked `(INT)`.
+
 ## Cache
 
-All generated thumbnails and GIFs live in `~/.rv_cache/thumbs/`. Names
+All generated thumbnails and GIFs live in `~/.cache/rv/thumbs/`
+(`$XDG_CACHE_HOME/rv` when set). Names
 are hashes of (filepath, bucket-width) so multiple zoom levels coexist
 without collision. A background goroutine in the pool runs
 `cache.EnforceLimits` every 30 s and trims the oldest files past the
@@ -315,7 +361,8 @@ Lifecycle events: `app_start`, `hd_detect`, `scan_walk_start`,
 `scan_walk_done`, `scan_done`, `scan_done_received`, `first_tile`,
 `bgcache_start`, `bgcache_done`, `thumb_derived`, `gif_generated`, `anim_encoded`,
 `loop_heartbeat`, `browse_key`, `resize_event`, `layout_change`,
-`random_round_reset`, `view_prefs_saved`, `app_exit_normal`, `app_exit_crash`.
+`random_round_reset`, `view_prefs_saved`, `theme_loaded`, `theme_field_invalid`,
+`theme_selected`, `app_exit_normal`, `app_exit_crash`.
 
 `first_tile` carries the metric this project exists to minimise: the
 delay in milliseconds between app start and the first thumbnail

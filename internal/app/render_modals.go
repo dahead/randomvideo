@@ -80,7 +80,7 @@ func (a *App) renderHistory(b *strings.Builder) {
 				// Pad the row to inner width inside the inverted
 				// block so the highlight extends to the right edge.
 				padded := term.PadRight(row, inner-1)
-				row = colYellow + "\x1b[7m" + padded + "\x1b[27m" + styleReset
+				row = colAccent + "\x1b[7m" + padded + "\x1b[27m" + styleReset
 			} else {
 				row = dimStyle(row)
 			}
@@ -176,7 +176,7 @@ func renderInputLine(value string, cursorPos, maxW int) string {
 
 	var out strings.Builder
 	// Glitch-style prefix prompt.
-	prompt := colYellow + ">> " + styleReset
+	prompt := colAccent + ">> " + styleReset
 	out.WriteString(prompt)
 	for i, ch := range visible {
 		if i == relCursor {

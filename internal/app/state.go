@@ -10,6 +10,7 @@ import (
 	"randomvideo/internal/hd"
 	"randomvideo/internal/scan"
 	"randomvideo/internal/term"
+	"randomvideo/internal/theme"
 )
 
 // mode is the top-level UI state of the application.
@@ -25,6 +26,7 @@ const (
 	modeConfirmDelete
 	modeHDPreview
 	modeRandomHistory
+	modeThemePicker
 )
 
 const (
@@ -122,6 +124,10 @@ type App struct {
 	randomSeen          map[string]struct{}
 	randomHistory       []string
 	randomHistoryCursor int
+
+	// themeRefs lists the themes in the theme popup.
+	themeRefs   []theme.Ref
+	themeCursor int
 
 	// deleteTargets_ holds the files awaiting delete confirmation.
 	deleteTargets_  []string

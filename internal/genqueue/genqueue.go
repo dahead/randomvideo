@@ -403,7 +403,7 @@ func New(cfg config.AppConfig, onFFReady, onEncReady func()) *Pool {
 		go p.encodeWorker()
 	}
 	// Background cache-eviction goroutine: every 30 seconds it walks
-	// ~/.rv_cache/thumbs and trims oldest .jpg / .gif files past the
+	// ~/.cache/rv/thumbs and trims oldest .jpg / .gif files past the
 	// configured caps. Cheap when below the limit (single readdir + a
 	// couple of stat-equivalents) and keeps disk usage bounded without
 	// having to think about it on the hot path.

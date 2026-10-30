@@ -170,7 +170,7 @@ func (a *App) renderRandomHistory(b *strings.Builder) {
 		}
 		row := prefix + shorten(name, inner-len(prefix)-1)
 		if i == a.randomHistoryCursor {
-			row = colYellow + "\x1b[7m" + term.PadRight(row, inner-1) + "\x1b[27m" + styleReset
+			row = colAccent + "\x1b[7m" + term.PadRight(row, inner-1) + "\x1b[27m" + styleReset
 		} else {
 			row = dimStyle(row)
 		}

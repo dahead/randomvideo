@@ -129,6 +129,7 @@ func Run(rootPath string, cfg config.AppConfig) error {
 		startedAt: time.Now(),
 	}
 	a.loadViewPrefs()
+	loadTheme(configuredTheme(cfg))
 	a.pool = genqueue.New(cfg, a.requestRedraw, a.imageReady)
 	a.pool.SetCellPixels(pxW, pxH)
 

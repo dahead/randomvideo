@@ -303,7 +303,7 @@ func (a *App) drawCellChrome(b *strings.Builder, cellX, cellY int, g gridGeom, t
 	label := term.PadRight(" "+term.Truncate(title, w-2), w)
 	b.WriteString(term.MoveTo(cellY+g.cellRowH-1, cellX))
 	if marked {
-		b.WriteString(styleBold + colGreen + label + styleReset)
+		b.WriteString(styleBold + colDone + label + styleReset)
 	} else {
 		b.WriteString(dimStyle(label))
 	}

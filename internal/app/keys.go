@@ -29,6 +29,9 @@ func (a *App) handleKey(e term.KeyEvent) bool {
 	case modeRandomHistory:
 		a.handleRandomHistoryKey(e.Key)
 		return false
+	case modeThemePicker:
+		a.handleThemePickerKey(e.Key)
+		return false
 	case modeDirInput:
 		return a.handleDirInputKey(e)
 	case modeSearch:
@@ -342,6 +345,8 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 		a.adjustListOffset()
 	case actToggleGif:
 		a.toggleGifEnabled()
+	case actTheme:
+		a.openThemePicker()
 
 	// --- directory
 	case actFilter:

@@ -11,6 +11,7 @@ import (
 	"randomvideo/internal/app"
 	"randomvideo/internal/config"
 	"randomvideo/internal/logger"
+	"randomvideo/internal/theme"
 )
 
 const usageBanner = `rv — randomvideo: terminal video / image browser with kitty inline previews.
@@ -19,7 +20,9 @@ Usage:
   rv [flags] <path>
 
 Flags:
-  --config <path>      use <path> instead of ~/.rv_cache/config.json
+  --config <path>      use <path> instead of ~/.config/rv/config.json
+  --theme <name>       use ~/.config/rv/themes/<name>.json and remember it
+  --builtin-theme <name>  use the built-in theme <name> and remember it
   --clear-history      delete the last-directory history and exit
   --headless           run without TUI: scan and exit (for self-tests)
   --replay --script <f>  run TUI loop in replay mode (virtual TTY,
@@ -30,7 +33,9 @@ Flags:
   --timeout <dur>      headless / replay: hard timeout (e.g. 5m)
 
 Config:
-  Default location is ~/.rv_cache/config.json. Override with --config.
+  Default location is ~/.config/rv/config.json ($XDG_CONFIG_HOME/rv).
+  Override with --config. Thumbnails live in ~/.cache/rv
+  ($XDG_CACHE_HOME/rv) and can be deleted at any time.
   Edit it to change cache caps (thumb_cache_gb, gif_cache_gb), the
   first-paint thumbnail bucket (first_preview_w), GIF settings
   (gif_enabled, gif_max_frames), and CPU budget (max_cpu_percent).
@@ -45,8 +50,10 @@ func main() {
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usageBanner) }
 
 	var (
-		configPath   = flag.String("config", "", "use <path> instead of the default ~/.rv_cache/config.json")
-		clearHistory = flag.Bool("clear-history", false, "delete the last-directory history (~/.rv_cache/last_dirs.json) and exit")
+		configPath   = flag.String("config", "", "use <path> instead of the default ~/.config/rv/config.json")
+		clearHistory = flag.Bool("clear-history", false, "delete the last-directory history (~/.config/rv/last_dirs.json) and exit")
+		themeFile    = flag.String("theme", "", "use ~/.config/rv/themes/<name>.json and remember it")
+		themeBuiltin = flag.String("builtin-theme", "", "use the built-in theme <name> and remember it")
 		headless     = flag.Bool("headless", false, "run without TUI: scan and exit (for self-tests)")
 		replay       = flag.Bool("replay", false, "run TUI loop in replay mode: virtual TTY, scriptable keystrokes (--script <path>)")
 		scriptFile   = flag.String("script", "", "replay: path to script file (key/text/wait/quit commands)")
@@ -75,6 +82,16 @@ func main() {
 	}
 
 	cfg := config.Load()
+	if *themeFile != "" && *themeBuiltin != "" {
+		fmt.Fprintln(os.Stderr, "Error: --theme and --builtin-theme are mutually exclusive")
+		os.Exit(1)
+	}
+	if *themeFile != "" {
+		selectTheme(&cfg, theme.Ref{Name: *themeFile})
+	}
+	if *themeBuiltin != "" {
+		selectTheme(&cfg, theme.Ref{Name: *themeBuiltin, Builtin: true})
+	}
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -130,4 +147,21 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Event("app_exit_normal", logger.F("code", 0))
+}
+
+// selectTheme stores ref in the config, or exits listing the available
+// themes when it does not exist.
+func selectTheme(cfg *config.AppConfig, ref theme.Ref) {
+	if !theme.Exists(ref) {
+		fmt.Fprintf(os.Stderr, "Error: unknown theme %q. Available themes:\n", ref.Label())
+		for _, r := range theme.List() {
+			fmt.Fprintf(os.Stderr, "  %s\n", r.Label())
+		}
+		logger.Event("app_exit_normal", logger.F("code", 1))
+		os.Exit(1)
+	}
+	cfg.Theme = ref.Name
+	cfg.ThemeBuiltin = ref.Builtin
+	config.Save(*cfg)
+	logger.Event("theme_selected", logger.F("theme", ref.Name), logger.F("builtin", ref.Builtin))
 }

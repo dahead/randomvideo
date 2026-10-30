@@ -202,6 +202,7 @@ func shortcutGroups() []shortcutGroup {
 			{"{ }", "Fewer / more rows"},
 			{"a", "Toggle animated GIF previews"},
 			{"i", "Show / hide the key hint line"},
+			{"v", "Choose a colour theme"},
 		}},
 		{"sort", [][2]string{
 			{"n N", "Name ascending / descending"},

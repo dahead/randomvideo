@@ -22,22 +22,23 @@ func animDelay(a *hd.AnimFrames, i int) time.Duration {
 	return 100 * time.Millisecond
 }
 
-// ANSI styling helpers used across the renderer. The palette follows the
-// Cyberpunk 2077 NCPD/Netrunner aesthetic: yellow as the primary accent,
-// cyan for secondary/dim accents, magenta-pink for danger/errors. Kept
-// inline to avoid an extra abstraction layer; lipgloss is intentionally
-// dropped to stay zero-dep beyond the raw terminal byte stream.
+// ANSI styling helpers used across the renderer. Kept inline to avoid
+// an extra abstraction layer; lipgloss is intentionally dropped to stay
+// zero-dep beyond the raw terminal byte stream.
 const (
 	styleBold  = "\x1b[1m"
 	styleDim   = "\x1b[2m"
 	styleReset = term.Reset
+)
 
-	// Cyberpunk palette (xterm-256 indices).
-	colYellow  = "\x1b[38;5;226m" // primary accent — borders, brackets, highlights
-	colCyan    = "\x1b[38;5;51m"  // secondary accent — sections, status footer
-	colGreen   = "\x1b[38;5;46m"  // idle indicator LED
-	colMagenta = "\x1b[38;5;201m" // danger — errors, permanent-delete confirms
-	colDim     = "\x1b[38;5;245m" // muted text — hints, paths, helper labels
+// Theme colours as escape sequences, set by applyTheme (theme.go).
+var (
+	colAccent    string // primary accent — borders, brackets, highlights
+	colSecondary string // secondary accent — sections, status footer
+	colDone      string // marks, finished status LED
+	colError     string // danger — errors, permanent-delete confirms
+	colMuted     string // muted text — hints, paths, helper labels
+	colPending   string // "not started yet" status LED
 )
 
 // reservedBottomRows is the number of rows the renderer reserves at the
@@ -68,31 +69,27 @@ const (
 
 // Style helpers. accent/accentB use yellow (primary); the *2 family uses
 // cyan; danger uses magenta. dimStyle and bold remain neutral.
-func accent(s string) string  { return colYellow + s + styleReset }
-func accentB(s string) string { return styleBold + colYellow + s + styleReset }
-func cyanS(s string) string   { return colCyan + s + styleReset }
-func cyanB(s string) string   { return styleBold + colCyan + s + styleReset }
+func accent(s string) string  { return colAccent + s + styleReset }
+func accentB(s string) string { return styleBold + colAccent + s + styleReset }
+func cyanS(s string) string   { return colSecondary + s + styleReset }
+func cyanB(s string) string   { return styleBold + colSecondary + s + styleReset }
 func errStyle(s string) string {
-	return colMagenta + s + styleReset
+	return colError + s + styleReset
 }
-func dimStyle(s string) string { return styleDim + colDim + s + styleReset }
+func dimStyle(s string) string { return styleDim + colMuted + s + styleReset }
 func bold(s string) string     { return styleBold + s + styleReset }
 
 // hk renders a Cyberpunk-style hotkey label, e.g. hk("ENTR") → yellow
 // brackets around bold yellow text. Used in every footer hint line.
 func hk(label string) string {
-	return colYellow + "[" + styleReset + accentB(label) + colYellow + "]" + styleReset
+	return colAccent + "[" + styleReset + accentB(label) + colAccent + "]" + styleReset
 }
 
 // section renders a "::name" sectional prefix in cyan, used inside cards
 // and the backdrop for that NCPD HUD feel.
 func section(name string) string {
-	return colCyan + "::" + name + styleReset
+	return colSecondary + "::" + name + styleReset
 }
-
-// colRed is xterm-256 #196 (bright red). Used for "not started yet"
-// indicators, distinct from the cyberpunk magenta error tone.
-const colRed = "\x1b[38;5;196m"
 
 // indicatorStrip is the tri-dot status group that lives at the top
 // right of every screen. Three coloured ● bullets, no letters:
@@ -107,31 +104,31 @@ const colRed = "\x1b[38;5;196m"
 //   - green  = no jobs queued or running AND at least one job has
 //     completed successfully → safe to call "done"
 func (a *App) indicatorStrip() string {
-	scanCol := colRed
+	scanCol := colPending
 	if a.loading {
-		scanCol = colYellow
+		scanCol = colAccent
 	} else if len(a.files) > 0 {
-		scanCol = colGreen
+		scanCol = colDone
 	}
-	thumbCol := colRed
-	gifCol := colRed
+	thumbCol := colPending
+	gifCol := colPending
 	if a.pool != nil {
 		st := a.pool.Stats()
 		thumbInflight := st.ThumbFFInflight + st.TileEncInflight
 		thumbDone := st.ThumbFFDone + st.TileEncDone
 		switch {
 		case thumbInflight > 0:
-			thumbCol = colYellow
+			thumbCol = colAccent
 		case thumbDone > 0:
-			thumbCol = colGreen
+			thumbCol = colDone
 		}
 		gifInflight := st.GifFFInflight + st.AnimEncInflight
 		gifDone := st.GifFFDone + st.AnimEncDone
 		switch {
 		case gifInflight > 0:
-			gifCol = colYellow
+			gifCol = colAccent
 		case gifDone > 0:
-			gifCol = colGreen
+			gifCol = colDone
 		}
 	}
 	return scanCol + "●" + styleReset + " " +
@@ -180,9 +177,9 @@ func (a *App) activityLine() string {
 		if done >= total {
 			continue // stage complete → drop its counter
 		}
-		col := colYellow
+		col := colAccent
 		if done == 0 {
-			col = colRed
+			col = colPending
 		}
 		if out.Len() > 0 {
 			out.WriteString("  ")
@@ -303,6 +300,8 @@ func (a *App) render() {
 		a.renderHistory(&b)
 	case modeRandomHistory:
 		a.renderRandomHistory(&b)
+	case modeThemePicker:
+		a.renderThemePicker(&b)
 	case modeDirInput:
 		a.renderDirInput(&b)
 	case modeOverlay:

@@ -121,6 +121,7 @@ func RunReplay(rootPath, scriptPath string, timeout time.Duration, cfg config.Ap
 		startedAt: time.Now(),
 	}
 	a.loadViewPrefs()
+	loadTheme(configuredTheme(cfg))
 	a.pool = genqueue.New(cfg, a.requestRedraw, a.imageReady)
 	a.pool.SetCellPixels(a.cellPxW, a.cellPxH)
 

@@ -74,14 +74,17 @@ points in `internal/app`: `Run` (TUI), `RunHeadless`, `RunReplay`.
   existing thumbnail (`derive.go`) instead of re-decoding the video, and
   durations are probed once per (path, size, mtime) rather than once per
   bucket and gif stage.
-- **`internal/cache`** — disk cache in `~/.rv_cache/thumbs/`; file names are
+- **`internal/cache`** — disk cache in `~/.cache/rv/thumbs/`; file names are
   hashes of (filepath, bucket-width). `EnforceLimits` trims to the configured
   GB caps by oldest mtime. Safe to delete at any time.
 - **`internal/scan`** — recursive directory walk (4 walkers, throttled to
   `max_cpu_percent`).
 - **`internal/term`** — raw mode, alt screen, escape-sequence input parsing,
   cell-size measurement. `Restore()` must run before exit.
-- **`internal/config`** — `~/.rv_cache/config.json`, created with defaults
+- **`internal/theme`** — built-in colour themes and user themes from
+  `~/.config/rv/themes/*.json`; `internal/app/theme.go` applies them to
+  the renderer's colour variables and runs the `v` popup.
+- **`internal/config`** — `~/.config/rv/config.json`, created with defaults
   and forward-migrated on upgrade; also the recent-directories history.
 
 Progressive rendering contract (why the priority queues exist): visible

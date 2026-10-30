@@ -4,7 +4,7 @@ Decision ledger for the improvements agreed on 2026-10-30.
 
 ## Done
 
-Items 1–17 were built on 2026-10-30.
+Items 1–19 were built on 2026-10-30.
 
 1. Footer key hint: `SPC:random` as first entry; hidden by default,
    toggled with `i`; persisted since item 7.
@@ -55,6 +55,24 @@ Items 1–17 were built on 2026-10-30.
 16. Unified key scheme (see below).
 17. `startup_dir`: `picker` (default), `last` or a fixed path; used when
     rv starts without a directory argument.
+18. Themes: six role colours plus the subdirectory palette, as
+    `#rrggbb` (truecolor). Fields `accent` (was yellow), `secondary`
+    (cyan), `muted` (grey), `error` (magenta), `done` (green),
+    `pending` (red), `folders` (list). Built in, never stored as files:
+    `default` (the old colours), `catppuccin-mocha`, `gruvbox-dark`,
+    `nord`, `solarized-dark`. User themes in
+    `~/.config/rv/themes/<name>.json`; a missing or invalid field keeps
+    the `default` value and is logged. A file may share a name with a
+    built-in theme; both stay selectable. Persisted as `theme` plus
+    `theme_builtin` in config.json. Selected with `v` (popup, built-ins
+    marked `(INT)`, live preview, Enter saves, Esc restores), by
+    editing config.json, or with `--theme <name>` /
+    `--builtin-theme <name>` (unknown name: exit with the list).
+19. XDG directories: `~/.rv_cache` held config and cache together, so
+    deleting the cache deleted the config. Now `$XDG_CONFIG_HOME/rv`
+    (default `~/.config/rv`) holds config.json, last_dirs.json and
+    themes/, `$XDG_CACHE_HOME/rv` (default `~/.cache/rv`) the
+    thumbnails and scan cache. No migration from `~/.rv_cache`.
 
 ### Key scheme
 
@@ -92,6 +110,7 @@ Browse mode:
 | o / O | open directory by path / recent directories | |
 | a | toggle GIF previews | |
 | i | toggle footer key hint | |
+| v | theme popup | |
 | Tab | grid / list | |
 | + - | zoom | |
 | [ ] | columns | |
@@ -108,48 +127,9 @@ Modals: delete confirm Enter/`y` = yes, Esc/`n` = no. Recent
 directories: arrows select, Enter opens, Del removes an entry,
 Shift+Del clears all, `o` path input, Esc back. Fullscreen preview:
 arrows step, Esc or F11 closes. Random history: arrows select, Enter
-opens, Esc closes.
+opens, Esc closes. Theme popup: arrows select and preview, Enter
+applies and saves, Esc restores the previous theme.
 
 ## Open
 
-### 18. Themes (decided 2026-10-30, not built)
-
-- A theme sets six role colours and the subdirectory palette. JSON
-  fields, values `"#rrggbb"` (truecolor):
-
-  | Field | Today | Used for |
-  |---|---|---|
-  | `accent` | yellow | frames, selection, highlights |
-  | `secondary` | cyan | section headings, footer |
-  | `muted` | grey | hints, paths |
-  | `error` | magenta | errors, delete confirm |
-  | `done` | green | marks, status LED finished |
-  | `pending` | red | status LED not started |
-  | `folders` | 8 colours | subdirectory frames and names |
-
-- User themes: `~/.config/rv/themes/<name>.json`. A missing or invalid
-  field falls back to the `default` value, with a warning in the log.
-- Built-in themes exist only inside the binary, never as files:
-  `default` (today's colours), `catppuccin-mocha`, `gruvbox-dark`,
-  `nord`, `solarized-dark`.
-- A file and a built-in theme may share a name; both stay selectable.
-- Selection is persisted in `config.json` as `"theme": "<name>"` plus
-  `"theme_builtin": true|false`. No entry: built-in `default`.
-- Three ways to select, all persisted:
-  - `v` opens a popup listing all themes, built-ins marked `(INT)`.
-    Arrows select with live preview, Enter applies and saves, Esc
-    restores the previous theme.
-  - Editing `config.json`.
-  - `--theme <name>` (file) / `--builtin-theme <name>` (built-in). An
-    unknown name exits with an error that lists the available themes.
-
-### 19. XDG directories (decided 2026-10-30, not built)
-
-`~/.rv_cache` held config and cache together, so deleting the cache
-also deleted the config. Split:
-
-- `~/.config/rv/`: `config.json`, `last_dirs.json`, `themes/`.
-- `~/.cache/rv/`: thumbnails.
-
-No migration from `~/.rv_cache`; there are no users yet.
-
+Nothing open.

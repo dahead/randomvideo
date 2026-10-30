@@ -120,7 +120,7 @@ func folderHeading(dir string, width int) string {
 	if c := subdirColor(dir); c != "" {
 		return styleBold + c + text + styleReset
 	}
-	return styleBold + colCyan + text + styleReset
+	return styleBold + colSecondary + text + styleReset
 }
 
 // totalRows is the number of grid rows the layout spans.

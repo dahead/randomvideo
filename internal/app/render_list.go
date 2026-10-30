@@ -35,7 +35,7 @@ func (a *App) renderList(b *strings.Builder) {
 		marker := "    "
 		row := f.Title
 		if a.isMarked(f.Path) {
-			marker = styleBold + colGreen + "[" + strings.TrimSpace(markGlyph) + "] " + styleReset
+			marker = styleBold + colDone + "[" + strings.TrimSpace(markGlyph) + "] " + styleReset
 		}
 		if idx == a.cursor {
 			if !a.isMarked(f.Path) {

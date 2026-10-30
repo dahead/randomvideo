@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	CacheDirName          = ".rv_cache"
+	AppDirName            = "rv"
 	ThumbsDirName         = "thumbs"
+	ThemesDirName         = "themes"
 	ConfigFilename        = "config.json"
 	LastDirConfigFilename = "last_dirs.json"
 
@@ -39,15 +40,18 @@ const (
 	DefaultRandomHistoryLen = 20
 
 	// Disk cache caps — total bytes for thumbnail / gif files in
-	// ~/.rv_cache/thumbs. When a cap is exceeded after a write, the
+	// ~/.cache/rv/thumbs. When a cap is exceeded after a write, the
 	// oldest files of that kind are deleted. Configurable, can be set
 	// to 0 to disable eviction.
 	DefaultThumbCacheGB = 2
 	DefaultGifCacheGB   = 5
+
+	// DefaultTheme is the built-in theme used when none is configured.
+	DefaultTheme = "default"
 )
 
 // configPathOverride is the optional --config <path> flag. Empty means
-// "use the default ~/.rv_cache/config.json". Set once at startup by
+// "use the default ~/.config/rv/config.json". Set once at startup by
 // main(); ConfigPath() respects it.
 var configPathOverride string
 
@@ -194,11 +198,16 @@ type AppConfig struct {
 	FolderSeparators bool `json:"folder_separators"`
 
 	// Disk caches: total bytes for thumbnail / gif files in
-	// ~/.rv_cache/thumbs. When a cap is exceeded after a write, the
+	// ~/.cache/rv/thumbs. When a cap is exceeded after a write, the
 	// oldest files (mtime) are evicted by cache.EnforceLimits. Set
 	// to 0 to disable eviction for that kind.
 	ThumbCacheGB int `json:"thumb_cache_gb"`
 	GifCacheGB   int `json:"gif_cache_gb"`
+
+	// Theme names the colour theme; ThemeBuiltin selects the built-in
+	// theme of that name instead of ~/.config/rv/themes/<name>.json.
+	Theme        string `json:"theme"`
+	ThemeBuiltin bool   `json:"theme_builtin"`
 }
 
 func (c AppConfig) AllExtensions() map[string]bool {
@@ -225,21 +234,41 @@ func (c AppConfig) ImageExtensionSet() map[string]bool {
 	return m
 }
 
-// CacheDir returns the (possibly newly created) cache directory path.
-func CacheDir() string {
-	home, _ := os.UserHomeDir()
-	dir := filepath.Join(home, CacheDirName)
+// xdgDir returns $<env>/rv, or ~/<fallback>/rv when the variable is
+// unset or not absolute (the XDG spec says to ignore relative paths).
+// The directory is created if missing.
+func xdgDir(env, fallback string) string {
+	base := os.Getenv(env)
+	if !filepath.IsAbs(base) {
+		home, _ := os.UserHomeDir()
+		base = filepath.Join(home, fallback)
+	}
+	dir := filepath.Join(base, AppDirName)
 	_ = os.MkdirAll(dir, 0755)
 	return dir
 }
+
+// ConfigDir holds config.json, last_dirs.json and themes/.
+func ConfigDir() string { return xdgDir("XDG_CONFIG_HOME", ".config") }
+
+// CacheDir holds the thumbnails and the per-directory scan cache; it is
+// safe to delete at any time.
+func CacheDir() string { return xdgDir("XDG_CACHE_HOME", ".cache") }
 
 func ConfigPath() string {
 	if configPathOverride != "" {
 		return configPathOverride
 	}
-	return filepath.Join(CacheDir(), ConfigFilename)
+	return filepath.Join(ConfigDir(), ConfigFilename)
 }
-func LastDirsPath() string { return filepath.Join(CacheDir(), LastDirConfigFilename) }
+func LastDirsPath() string { return filepath.Join(ConfigDir(), LastDirConfigFilename) }
+
+// ThemesDir returns the (possibly newly created) user theme directory.
+func ThemesDir() string {
+	dir := filepath.Join(ConfigDir(), ThemesDirName)
+	_ = os.MkdirAll(dir, 0755)
+	return dir
+}
 
 // LogPath returns the NDJSON log destination. Default is /tmp/randomvideo.log
 // (Arch convention: /var/log requires root; /tmp is the right scratch
@@ -275,6 +304,8 @@ func defaultConfig() AppConfig {
 		RandomHistoryLen: DefaultRandomHistoryLen,
 		StartupDir:       StartupPicker,
 		FolderSeparators: true,
+		Theme:            DefaultTheme,
+		ThemeBuiltin:     true,
 	}
 }
 
@@ -290,7 +321,7 @@ func ClampMaxLastDirs(n int) int {
 	return n
 }
 
-// Load reads ~/.rv_cache/config.json. On any failure (missing, invalid),
+// Load reads ~/.config/rv/config.json. On any failure (missing, invalid),
 // it returns sensible defaults and writes them to disk on first run.
 func Load() AppConfig {
 	data, err := os.ReadFile(ConfigPath())
@@ -369,6 +400,10 @@ func Load() AppConfig {
 	if cfg.StartupDir == "" {
 		cfg.StartupDir = StartupPicker
 	}
+	if cfg.Theme == "" {
+		cfg.Theme = DefaultTheme
+		cfg.ThemeBuiltin = true
+	}
 	SetMaxLastDirsLimit(cfg.MaxLastDirs)
 
 	// Re-persist so the on-disk file gains any newly-added fields
@@ -391,6 +426,8 @@ func Load() AppConfig {
 		logger.F("random_history_len", cfg.RandomHistoryLen),
 		logger.F("startup_dir", cfg.StartupDir),
 		logger.F("folder_separators", cfg.FolderSeparators),
+		logger.F("theme", cfg.Theme),
+		logger.F("theme_builtin", cfg.ThemeBuiltin),
 		logger.F("thumb_cache_gb", cfg.ThumbCacheGB),
 		logger.F("gif_cache_gb", cfg.GifCacheGB),
 		logger.F("video_extensions", cfg.VideoExtensions),

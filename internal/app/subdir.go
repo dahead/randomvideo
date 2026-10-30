@@ -69,18 +69,9 @@ func groupLess(x, y Item, groupMode string) (less, decided bool) {
 	return strings.ToLower(x.Dir) < strings.ToLower(y.Dir), true
 }
 
-// subdirPalette holds the frame colours for subdirectory files. Yellow
-// (selection) and magenta/red (danger) are deliberately absent.
-var subdirPalette = []string{
-	"\x1b[38;5;39m",  // blue
-	"\x1b[38;5;46m",  // green
-	"\x1b[38;5;208m", // orange
-	"\x1b[38;5;141m", // violet
-	"\x1b[38;5;51m",  // cyan
-	"\x1b[38;5;172m", // brown
-	"\x1b[38;5;120m", // light green
-	"\x1b[38;5;117m", // light blue
-}
+// subdirPalette holds the frame colours for subdirectory files, set by
+// applyTheme from the theme's folder colours.
+var subdirPalette []string
 
 // subdirColor returns the escape colour for files in dir, or "" for
 // files in the root directory. The same dir always maps to the same
