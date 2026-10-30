@@ -104,10 +104,11 @@ Every action has one key; the few aliases are listed in brackets.
 | `s` / `S`          | Sort by size, asc / desc                          |
 | `d` / `D`          | Root files first / subdirectory files first; the same key again turns grouping off |
 | `z`                | Shuffle the list                                  |
-| `Del`              | Move to trash (with confirm)                      |
-| `Shift+Del`        | Delete permanently (with confirm)                 |
+| `Insert` (`t`)     | Mark / unmark the selected file, then move on     |
+| `Del`              | Move marked files (or the selected one) to trash, with confirm |
+| `Shift+Del`        | Delete marked files (or the selected one) permanently, with confirm |
 | `F1`               | Toggle the shortcut overlay                       |
-| `Esc`              | Clear an active filter / close a modal            |
+| `Esc`              | Clear marks, then an active filter / close a modal |
 | `q`, `Ctrl+C`      | Quit (`Ctrl+C` works even if the UI is stuck)     |
 
 Random open draws from the current (filtered) view, by default videos
@@ -130,7 +131,10 @@ The filter matches file names. Prefixed with `//` it matches the
 subdirectory path instead: `//holiday` keeps every file below a folder
 whose relative path contains `holiday`.
 
-`Esc` never quits — it only clears a filter or closes a modal.
+Marked files show a green `●` before their name and are counted in the
+header; marks are dropped when another directory is opened.
+
+`Esc` never quits — it only clears marks, a filter, or closes a modal.
 
 In the delete confirmation, `Enter`/`y` confirms and `Esc`/`n` cancels.
 In the fullscreen preview, `Esc`/`F11` closes and `←`/`→` step through

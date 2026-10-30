@@ -62,3 +62,26 @@ func TestOpenRandomDrawsEachVideoOnce(t *testing.T) {
 		t.Errorf("history len = %d, want 2", len(a.randomHistory))
 	}
 }
+
+func TestMarksDriveDeleteTargets(t *testing.T) {
+	a := &App{}
+	for _, p := range []string{"/r/a", "/r/b", "/r/c"} {
+		a.files = append(a.files, Item{Path: p})
+	}
+	if got := a.deleteTargets(); len(got) != 1 || got[0] != "/r/a" {
+		t.Fatalf("no marks: got %v, want the cursor file", got)
+	}
+	a.toggleMark() // marks a, cursor → b
+	a.cursor = 2
+	a.toggleMark() // marks c, cursor stays on the last file
+	if got := a.deleteTargets(); len(got) != 2 || got[0] != "/r/a" || got[1] != "/r/c" {
+		t.Fatalf("marked: got %v", got)
+	}
+	a.toggleMark() // unmarks c
+	if got := a.deleteTargets(); len(got) != 1 || got[0] != "/r/a" {
+		t.Fatalf("after unmark: got %v", got)
+	}
+	if !a.clearMarks() || a.clearMarks() {
+		t.Error("clearMarks must report marks once")
+	}
+}

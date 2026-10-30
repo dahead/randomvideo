@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"hash/fnv"
 	"path/filepath"
 	"strings"
@@ -96,8 +97,12 @@ func subdirColor(dir string) string {
 // sortHeaderLabel is the sort mode as shown in the header, with the
 // folder grouping appended when it is on.
 func (a *App) sortHeaderLabel() string {
+	label := sortLabel(a.sortMode)
 	if g := groupLabel(a.groupMode); g != "" {
-		return sortLabel(a.sortMode) + " · " + g
+		label += " · " + g
 	}
-	return sortLabel(a.sortMode)
+	if n := len(a.marked); n > 0 {
+		label += fmt.Sprintf(" · %d marked", n)
+	}
+	return label
 }

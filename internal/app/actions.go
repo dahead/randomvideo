@@ -162,54 +162,6 @@ func (a *App) removeFileAt(idx int) {
 	a.invalidateGrid()
 }
 
-// performDelete executes the pending delete action against deleteTarget.
-func (a *App) performDelete() {
-	path := a.deleteTarget
-	permanent := a.deletePermanent
-	a.deleteTarget = ""
-	a.deletePermanent = false
-	a.mode = a.prevMode
-
-	var err error
-	if permanent {
-		err = osutil.DeletePermanently(path)
-	} else {
-		err = osutil.MoveToTrash(path)
-	}
-	if err != nil {
-		a.reportError("delete failed: %v", err)
-		logger.Logf("delete error: %s permanent=%v err=%v", path, permanent, err)
-		return
-	}
-	logger.Logf("deleted: %s permanent=%v", path, permanent)
-	for i, f := range a.files {
-		if f.Path == path {
-			a.removeFileAt(i)
-			break
-		}
-	}
-	// Keep the master list in sync so the next filter change doesn't
-	// resurrect the deleted file.
-	for i, f := range a.allFiles {
-		if f.Path == path {
-			a.allFiles = append(a.allFiles[:i], a.allFiles[i+1:]...)
-			break
-		}
-	}
-}
-
-// requestDelete moves the UI into the delete confirmation mode for the
-// currently selected file.
-func (a *App) requestDelete(permanent bool) {
-	if a.cursor < 0 || a.cursor >= len(a.files) {
-		return
-	}
-	a.deleteTarget = a.files[a.cursor].Path
-	a.deletePermanent = permanent
-	a.prevMode = a.mode
-	a.mode = modeConfirmDelete
-}
-
 // switchDir resets state and rescans the new directory.
 func (a *App) switchDir(dir string) {
 	abs, _ := filepath.Abs(dir)
@@ -225,6 +177,7 @@ func (a *App) switchDir(dir string) {
 	a.cancelScan()
 	if abs != a.rootPath {
 		a.randomSeen = nil
+		a.marked = nil
 	}
 	a.rootPath = abs
 	a.files = a.files[:0]

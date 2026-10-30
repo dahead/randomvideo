@@ -4,7 +4,7 @@ Decision ledger for the improvements agreed on 2026-10-30.
 
 ## Done
 
-Items 1–8, 16 and 17 were built on 2026-10-30.
+Items 1–9, 16 and 17 were built on 2026-10-30.
 
 1. Footer key hint: `SPC:random` as first entry; hidden by default,
    toggled with `i`; persisted since item 7.
@@ -28,6 +28,10 @@ Items 1–8, 16 and 17 were built on 2026-10-30.
    falls back to mtime), `s` size. Sort by video length was dropped.
    Grouping moved to `d` / `D` (same key again: off), directories to
    `o` / `O`.
+9. Multi-select: Insert (alias `t`) marks / unmarks and moves on;
+   Del / Shift+Del act on all marked files, else on the selected one;
+   Esc clears marks before the filter. Move, copy and opening several
+   files together were dropped.
 16. Unified key scheme (see below).
 17. `startup_dir`: `picker` (default), `last` or a fixed path; used when
     rv starts without a directory argument.
@@ -52,6 +56,7 @@ Browse mode:
 | Enter | open | |
 | Del | move to trash (confirm) | |
 | Shift+Del | delete permanently (confirm) | |
+| Insert | mark / unmark, then next file | t |
 | Space | random file | |
 | u | new random round | |
 | p / P | random history popup / reopen last | |
@@ -87,7 +92,6 @@ opens, Esc closes.
 
 ## Open
 
-9. Multi-select for delete / move.
 10. Folder colour in the text-only grid (`renderGridText`).
 11. Separator line with the folder name at the start of each group block.
 12. Tidy the help overlay (`legacy` F-key block) — covered by 16.

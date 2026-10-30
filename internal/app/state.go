@@ -123,8 +123,13 @@ type App struct {
 	randomHistory       []string
 	randomHistoryCursor int
 
-	deleteTarget    string
+	// deleteTargets_ holds the files awaiting delete confirmation.
+	deleteTargets_  []string
 	deletePermanent bool
+
+	// marked holds the files marked with Insert; Del / Shift+Del act on
+	// them instead of the selected file.
+	marked map[string]struct{}
 
 	errorMessage string
 	loading      bool

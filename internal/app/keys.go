@@ -242,7 +242,7 @@ func (a *App) handleConfirmDeleteKey(e term.KeyEvent) bool {
 		a.performDelete()
 		return false
 	case "esc", "n":
-		a.deleteTarget = ""
+		a.deleteTargets_ = nil
 		a.deletePermanent = false
 		a.mode = a.prevMode
 		return false
@@ -391,10 +391,16 @@ func (a *App) handleBrowseKey(e term.KeyEvent) bool {
 	case actDelete:
 		a.requestDelete(true)
 
+	case actToggleMark:
+		a.toggleMark()
+
 	case actBack:
-		// Esc clears an active filter and otherwise does nothing —
-		// quitting is q, so Esc can never drop the user out of the app
-		// by accident.
+		// Esc clears marks first, then an active filter, and otherwise
+		// does nothing — quitting is q, so Esc can never drop the user
+		// out of the app by accident.
+		if a.clearMarks() {
+			break
+		}
 		if a.filterText != "" {
 			a.applyFilter("")
 			logger.Event("filter_cleared")

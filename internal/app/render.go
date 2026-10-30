@@ -418,8 +418,13 @@ func (a *App) renderList(b *strings.Builder) {
 		f := a.files[idx]
 		marker := "    "
 		row := f.Title
+		if a.isMarked(f.Path) {
+			marker = styleBold + colGreen + "[" + strings.TrimSpace(markGlyph) + "] " + styleReset
+		}
 		if idx == a.cursor {
-			marker = accent("[>] ")
+			if !a.isMarked(f.Path) {
+				marker = accent("[>] ")
+			}
 			row = accentB(f.Title)
 		} else if c := subdirColor(f.Dir); c != "" && a.cfg.ColorSubdirNames {
 			row = c + f.Title + styleReset
@@ -694,8 +699,11 @@ func (a *App) placePixels(b *strings.Builder, transmit string, id uint32, pxW, p
 // from a subdirectory gets the same box in its folder colour (dirColor);
 // every other cell gets blanks in the same positions, which is what
 // erases the frame when the cursor moves away.
-func (a *App) drawCellChrome(b *strings.Builder, cellX, cellY int, g gridGeom, title string, selected bool, dirColor string) {
+func (a *App) drawCellChrome(b *strings.Builder, cellX, cellY int, g gridGeom, title string, selected, marked bool, dirColor string) {
 	w := g.cellW
+	if marked {
+		title = markGlyph + title
+	}
 	if selected || dirColor != "" {
 		edge, label := accent, accentB
 		if !selected {
@@ -728,9 +736,13 @@ func (a *App) drawCellChrome(b *strings.Builder, cellX, cellY int, g gridGeom, t
 		b.WriteString(term.MoveTo(cellY+r, cellX+w-1))
 		b.WriteString(" ")
 	}
-	label := " " + term.Truncate(title, w-2)
+	label := term.PadRight(" "+term.Truncate(title, w-2), w)
 	b.WriteString(term.MoveTo(cellY+g.cellRowH-1, cellX))
-	b.WriteString(dimStyle(term.PadRight(label, w)))
+	if marked {
+		b.WriteString(styleBold + colGreen + label + styleReset)
+	} else {
+		b.WriteString(dimStyle(label))
+	}
 }
 
 // renderGridHD draws the grid with inline kitty graphics.
@@ -901,7 +913,7 @@ func (a *App) renderGridHD(b *strings.Builder) {
 				}
 			}
 
-			a.drawCellChrome(b, cellX, cellY, g, f.Title, idx == a.cursor, subdirColor(f.Dir))
+			a.drawCellChrome(b, cellX, cellY, g, f.Title, idx == a.cursor, a.isMarked(f.Path), subdirColor(f.Dir))
 		}
 	}
 
@@ -1464,7 +1476,7 @@ func (a *App) renderConfirmDelete(b *strings.Builder) {
 	} else {
 		a.writeLineAt(b, 2, accentB("MOVE TO TRASH?"))
 	}
-	a.writeLineAt(b, 4, "  "+dimStyle(a.deleteTarget))
+	a.writeLineAt(b, 4, "  "+dimStyle(a.deleteSummary()))
 	if a.deletePermanent {
 		a.writeLineAt(b, 6, errStyle("this cannot be undone"))
 	}
@@ -1581,8 +1593,10 @@ func shortcutGroups() []shortcutGroup {
 			{"F5 (r)", "Rescan current directory"},
 		}},
 		{"files", [][2]string{
-			{"DEL", "Move to trash (with confirm)"},
+			{"INS (t)", "Mark / unmark, then next file"},
+			{"DEL", "Trash marked or selected (with confirm)"},
 			{"S+DEL", "Delete permanently (with confirm)"},
+			{"ESC", "Clear marks, then the filter"},
 		}},
 		{"app", [][2]string{
 			{"F1", "Toggle this overlay"},

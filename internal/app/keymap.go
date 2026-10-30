@@ -40,6 +40,7 @@ const (
 	actTrash            action = "trash"
 	actDelete           action = "delete"
 	actBack             action = "back"
+	actToggleMark       action = "toggle-mark"
 )
 
 // keymap binds each action to exactly one primary key; aliases holds
@@ -98,11 +99,13 @@ var browseKeys = keymap{
 		"f11":          actFullscreen,
 		"delete":       actTrash,
 		"shift+delete": actDelete,
+		"insert":       actToggleMark,
 		"esc":          actBack,
 	},
 	aliases: map[string]action{
 		"=": actZoomIn, // the unshifted "+" on most layouts
 		"r": actRescan,
+		"t": actToggleMark,
 		"f": actFullscreen,
 	},
 }
